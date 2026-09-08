@@ -28,6 +28,70 @@ function loadUiHtml(): string {
 }
 
 const UI_HTML = loadUiHtml();
+const SW_SCRIPT = `
+const CACHE_NAME = "matchday-shell-v1";
+const ASSETS = ["/", "/index.html"];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(ASSETS))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
+    event.respondWith(
+      new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            caches.match(event.request).then((cached) => {
+              if (cached && !settled) {
+                settled = true;
+                resolve(cached);
+              }
+            });
+          }
+        }, 1500);
+
+        fetch(event.request)
+          .then((response) => {
+            clearTimeout(timer);
+            if (response.ok) {
+              const clone = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            }
+            if (!settled) {
+              settled = true;
+              resolve(response);
+            }
+          })
+          .catch(() => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              caches.match(event.request).then((cached) => {
+                resolve(cached || caches.match("/") || new Response("Offline", { status: 503 }));
+              });
+            }
+          });
+      })
+    );
+  }
+});
+`.trim();
+
 const SECURITY_RESPONSE_HEADERS = {
   "Cache-Control": "no-store",
   "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -339,6 +403,18 @@ export class MatchdayServer {
     try {
       if (path === "/" || path === "/index.html") {
         return htmlResponse(UI_HTML);
+      }
+      if (path === "/sw.js" && (request.method === "GET" || request.method === "HEAD")) {
+        return serviceWorkerResponse(SW_SCRIPT);
+      }
+      if (path === "/api/ping" && (request.method === "GET" || request.method === "HEAD")) {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...SECURITY_RESPONSE_HEADERS,
+            "Cache-Control": "no-store",
+          },
+        });
       }
       if (path === "/api/auth" && request.method === "POST") {
         return await this.auth(request, server);
@@ -793,3 +869,16 @@ function htmlResponse(body: string): Response {
     },
   });
 }
+
+function serviceWorkerResponse(script: string): Response {
+  return new Response(script, {
+    status: 200,
+    headers: {
+      ...SECURITY_RESPONSE_HEADERS,
+      "Content-Type": "application/javascript; charset=utf-8",
+      "Cache-Control": "no-cache",
+      "Service-Worker-Allowed": "/",
+    },
+  });
+}
+

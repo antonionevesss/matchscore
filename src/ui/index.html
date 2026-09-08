@@ -236,6 +236,19 @@
     .btn--danger { background: var(--danger); border-color: var(--danger); color: #fff; }
     .btn--block { width: 100%; }
     .btn--lg { min-height: 56px; font-size: 16px; }
+    .btn--pending { opacity: .85 !important; cursor: wait; }
+    .btn__spinner {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: btn-spin .6s linear infinite;
+      vertical-align: middle;
+      margin-left: 4px;
+    }
+    @keyframes btn-spin { to { transform: rotate(360deg); } }
 
     /* ---------- Teams ---------- */
     .teams { display: grid; grid-template-columns: 1fr; gap: 10px; align-items: center; }
@@ -771,6 +784,7 @@
         "validation.clock": "Enter a valid time.",
         "api.expired": "Session expired. Sign in again with the PIN.",
         "api.timeout": "Request timed out. Check your network connection.",
+        "obs.sceneTimeout": "No response from PC (timeout). Check your Tailscale / 5G connection.",
         "api.generic": "The operation could not be completed."
       },
       "pt-PT": {
@@ -959,6 +973,7 @@
         "validation.clock": "Indica um tempo válido.",
         "api.expired": "Sessão expirada. Entra de novo com o PIN.",
         "api.timeout": "O pedido expirou. Verifica a ligação à rede.",
+        "obs.sceneTimeout": "Sem resposta do PC (tempo limite excedido). Verifica a ligação Tailscale / 5G.",
         "api.generic": "A operação não foi concluída."
       }
     };
@@ -969,7 +984,12 @@
       language: localStorage.getItem(LANGUAGE_KEY) === "pt-PT" ? "pt-PT" : "en",
       token: localStorage.getItem("mc_token") || null,
       page: pageFromHash(),
-      snapshot: null,
+      snapshot: (() => {
+      try {
+        const raw = localStorage.getItem("mc_last_snapshot");
+        return raw ? JSON.parse(raw) : null;
+      } catch { return null; }
+    })(),
       setupAllowed: false,
       busy: false,
       obsBusy: false,
@@ -985,7 +1005,13 @@
       offlineNoticeDismissedUntil: 0,
       offlineNoticeTimer: null,
       connection: "connecting",
-      obs: null,
+      obs: (() => {
+      try {
+        const raw = localStorage.getItem("mc_last_obs");
+        return raw ? JSON.parse(raw) : null;
+      } catch { return null; }
+    })(),
+    pendingScene: null,
       health: null,
       logs: [],
       logsTotal: 0,
@@ -1178,7 +1204,8 @@
 
     async function apiFetch(path, options = {}) {
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 6_000) : null;
+      const timeoutMs = Number(options.timeoutMs) || 6_000;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       const headers = { ...(options.headers || {}) };
       if (ui.token) headers.Authorization = "Bearer " + ui.token;
       if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -1261,7 +1288,11 @@
         clockMaxSeconds: Number.isFinite(Number(payload?.clockMaxSeconds)) ? Number(payload.clockMaxSeconds) : undefined,
       };
       ui.lastSnapshotClientMs = clockPerfNow();
-      if (!nextState) ui.teamDraft = null;
+      if (!nextState) {
+        ui.teamDraft = null;
+      } else {
+        try { localStorage.setItem("mc_last_snapshot", JSON.stringify(payload)); } catch {}
+      }
       updateClockDisplay();
       return true;
     }
@@ -1538,6 +1569,7 @@
         ui.setupAllowed,
         ui.busy,
         ui.obsBusy,
+        ui.pendingScene,
         ui.overtimeEnabled,
         ui.pendingActions.length,
         gameObsKey,
@@ -1944,8 +1976,10 @@
 
     function obsButtonHtml(sceneKey, label) {
       const active = ui.obs?.currentSceneName === ui.obs?.scenes?.[sceneKey];
-      const disabled = ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected;
-      return `<button class="btn ${active ? "btn--primary" : ""}" data-obs-scene="${esc(sceneKey)}" ${disabled ? "disabled" : ""}>${esc(label)}</button>`;
+      const isPending = ui.pendingScene === sceneKey;
+      const disabled = Boolean(ui.pendingScene || ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected);
+      const spinner = isPending ? ` <span class="btn__spinner" aria-hidden="true"></span>` : "";
+      return `<button class="btn ${active ? "btn--primary" : ""} ${isPending ? "btn--pending" : ""}" data-obs-scene="${esc(sceneKey)}" ${disabled ? "disabled" : ""}>${esc(label)}${spinner}</button>`;
     }
 
     function obsPreviewLabel() {
@@ -2297,15 +2331,29 @@
     }
 
     async function switchObsScene(sceneKey) {
-      if (ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected) return;
-      await runObsOperation(["obsBusy"], async () => {
+      if (ui.pendingScene || ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected) return;
+      ui.pendingScene = sceneKey;
+      render();
+      try {
         const payload = await api("/api/obs/scene", {
           method: "POST",
           body: JSON.stringify({ sceneKey }),
+          timeoutMs: 3500,
         });
         ui.obs = payload.obs ?? ui.obs;
+        try { localStorage.setItem("mc_last_obs", JSON.stringify(ui.obs)); } catch {}
         setNotice("success", t("obs.sceneChanged", { scene: payload.sceneName }));
-      }, "error");
+      } catch (error) {
+        if (error.code !== "SESSION_EXPIRED") {
+          const err = error as Error;
+          const isTimeout = err.message === t("api.timeout") || err.name === "AbortError" || err.message.includes("timeout") || err.message.includes("expirou");
+          setNotice("error", isTimeout ? t("obs.sceneTimeout") : err.message);
+        }
+        await refreshHealth();
+      } finally {
+        ui.pendingScene = null;
+        render();
+      }
     }
 
     async function openObsPreview() {
@@ -2517,6 +2565,7 @@
         markServerOnline();
         ui.health = health;
         ui.obs = health.obs ?? ui.obs;
+        if (ui.obs) try { localStorage.setItem("mc_last_obs", JSON.stringify(ui.obs)); } catch {}
         if (ui.token && ui.page === "status") {
           await loadLogs();
         }
@@ -2565,6 +2614,9 @@
       render();
     });
     document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        fetch("/api/ping", { cache: "no-store" }).catch(() => {});
+      }
       if (document.visibilityState === "visible" && ui.token) {
         void refresh();
         // No telemóvel, ao desbloquear o ecrã ou voltar da suspensão, o EventSource
@@ -2575,6 +2627,20 @@
         void requestWakeLock();
       }
     });
+
+    // Service Worker para cache offline instantânea da App Shell (0ms mesmo em 5G/offline)
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+      });
+    }
+
+    // Micro-ping a cada 15s para manter aberto o túnel CGNAT da operadora 5G
+    setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetch("/api/ping", { cache: "no-store" }).catch(() => {});
+      }
+    }, 15_000);
 
     applyStaticTranslations();
     if (ui.token) {

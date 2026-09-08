@@ -661,3 +661,21 @@ test("SSE remove o subscriber quando o cliente cancela a stream", async () => {
     await harness.stop();
   }
 });
+
+test("entrega sw.js e responde a ping sem autenticação", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const swRes = await fetch(`${harness.baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.equal(swRes.headers.get("service-worker-allowed"), "/");
+    assert.match(swRes.headers.get("content-type") || "", /javascript/);
+    const swBody = await swRes.text();
+    assert.ok(swBody.includes("matchday-shell-v1"));
+
+    const pingRes = await fetch(`${harness.baseUrl}/api/ping`);
+    assert.equal(pingRes.status, 204);
+  } finally {
+    await harness.stop();
+  }
+});
+

@@ -2,6 +2,23 @@
 
 All notable changes to Matchday Control are documented here.
 
+## [2.0.0] - 2026-09-08
+
+### Added
+
+- Offline App Shell caching via a dedicated Service Worker (`/sw.js`), ensuring instant 0ms reload and completely eliminating browser network error screens during cellular roaming, weak signal, or Tailscale reconnection.
+- Outbound keepalive ping endpoint (`GET /api/ping` 204 No Content) and 15-second client keepalive to maintain carrier 5G CGNAT port mappings active.
+- Immediate route waking and SSE reconnection on mobile `visibilitychange` when turning on the screen.
+- Offline state persistence in `localStorage` for instant rendering of teams, scores, periods, and custom OBS scene buttons upon boot or reload.
+- Non-blocking OBS scene button feedback with localized pending state (`.btn--pending`) and animated spinner.
+- Bilingual timeout notice when the server cannot be reached within the 3.5s limit.
+
+### Changed
+
+- Replaced global UI locking (`ui.obsBusy`) on scene buttons with decoupled individual button pending states.
+- Reduced OBS scene switch network timeout from 6s to 3.5s for fast failure feedback on mobile networks.
+- Streamlined SSE watchdog with 12s timeout and 3s interval for quick recovery from dead cellular sockets.
+
 ## [1.9.0] - 2026-08-30
 
 ### Fixed
