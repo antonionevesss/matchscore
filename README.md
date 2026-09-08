@@ -60,6 +60,11 @@ Português (Portugal) from the language selector and is remembered in the browse
 
 To connect from another device, open `http://HOST_IP:8080` on the same local
 network. The host IP is shown in the console or can be found with `ipconfig`.
+For a private Tailscale setup, use the PC's Tailscale IP or MagicDNS name in
+place of `HOST_IP`, keep both devices signed into the same permitted tailnet,
+and do not add an Internet-facing port-forward for port 8080. The default
+`bind` value accepts the Tailscale interface without delaying startup if that
+interface is not ready yet.
 
 ## Windows executable
 
@@ -108,8 +113,11 @@ writable folder such as `C:/Scoreboard/MatchdayControl`, then run
 `install-service.cmd` as Administrator. Run `uninstall-service.cmd` to remove
 the scheduled task. The installer waits for the server and opens the control
 panel in the browser automatically. The task then keeps the executable running
-in the background, so do not open a second copy of the `.exe`; use the browser
-panel instead. The `.exe` can also be run directly for manual/testing mode.
+in the logged-in operator's Windows session, without `SYSTEM` privileges, so
+OBS launch/focus and preview windows remain in the same interactive desktop.
+It starts at operator logon and restarts automatically after failures. Do not
+open a second copy of the `.exe`; use the browser panel instead. The `.exe` can
+also be run directly for manual/testing mode.
 
 ### Startup diagnostics
 
@@ -199,6 +207,8 @@ installation folders and PATH; set `obs.executablePath` when OBS is portable or
 installed somewhere else. OBS is launched as an independent Windows process, so
 closing or restarting Matchday Control does not close OBS with it. The card also
 has an `Open preview · Display 2` button.
+For safety, a configured executable must be an absolute local path ending in
+`obs64.exe` or `obs.exe`; UNC/network executable paths are rejected.
 The projector uses
 OBS WebSocket's `OpenVideoMixProjector` request in Preview mode. `monitorIndex`
 follows the order returned by OBS (`0` for the first monitor, `1` for the

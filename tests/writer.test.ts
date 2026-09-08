@@ -93,6 +93,7 @@ test("falha de escrita não lança; expõe lastError", () => {
 test("uma falha parcial permanece visível até a escrita falhada ser recuperada", () => {
   const dir = tempDir();
   try {
+    let now = 1_000;
     const blocked = join(dir, "blocked");
     writeFileSync(blocked, "x");
     const writer = new TxtWriter(dir, {
@@ -101,6 +102,9 @@ test("uma falha parcial permanece visível até a escrita falhada ser recuperada
       awayName: "Away Name.txt",
       awayScore: "Away Score.txt",
       clock: "Clock.txt",
+    }, {
+      failureRetryMs: 1_000,
+      now: () => now,
     });
     const state = createInitialState("A", "B");
     assert.equal(writer.writeState(state, Date.now(), true), false);
@@ -108,6 +112,10 @@ test("uma falha parcial permanece visível até a escrita falhada ser recuperada
 
     rmSync(blocked, { force: true });
     mkdirSync(blocked);
+    assert.equal(writer.writeState(state, Date.now(), false), false);
+    assert.throws(() => readFileSync(join(blocked, "Home Score.txt"), "utf8"));
+
+    now += 1_000;
     assert.equal(writer.writeState(state, Date.now(), false), true);
     assert.equal(writer.lastError, null);
   } finally {

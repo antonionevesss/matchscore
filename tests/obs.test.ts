@@ -55,6 +55,71 @@ class FakeWebSocket {
   }
 }
 
+class HangingWebSocket {
+  static readonly OPEN = 1;
+  readyState = 0;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  constructor(readonly url: string) {}
+
+  send(): void {}
+
+  close(): void {
+    this.readyState = 3;
+  }
+}
+
+class RecoveringWebSocket {
+  static readonly OPEN = 1;
+  static instances: RecoveringWebSocket[] = [];
+  readonly index: number;
+  readyState = 0;
+  sent: SentMessage[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  constructor(readonly url: string) {
+    this.index = RecoveringWebSocket.instances.length;
+    RecoveringWebSocket.instances.push(this);
+    queueMicrotask(() => {
+      this.readyState = RecoveringWebSocket.OPEN;
+      this.onmessage?.({ data: JSON.stringify({ op: 0, d: { rpcVersion: 1 } }) });
+    });
+  }
+
+  send(value: string): void {
+    const message = JSON.parse(value) as SentMessage;
+    this.sent.push(message);
+    if (message.op === 1) {
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ op: 2, d: {} }) }));
+      return;
+    }
+    if (message.op !== 6) return;
+    if (this.index === 0 && message.d.requestType === "SetCurrentProgramScene") return;
+    const responseData = message.d.requestType === "GetCurrentProgramScene"
+      ? { sceneName: "Marcador" }
+      : undefined;
+    queueMicrotask(() => this.onmessage?.({
+      data: JSON.stringify({
+        op: 7,
+        d: {
+          requestId: message.d.requestId,
+          requestStatus: { result: true },
+          ...(responseData ? { responseData } : {}),
+        },
+      }),
+    }));
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+}
+
 test("cliente OBS autentica, liga e troca a cena", async () => {
   const original = globalThis.WebSocket;
   Object.defineProperty(globalThis, "WebSocket", {
@@ -161,6 +226,109 @@ test("cliente OBS não envia outro pedido quando já existe uma janela confirmad
     assert.deepEqual(result, { monitorIndex: 1, alreadyOpen: true });
     assert.equal(client.status().previewProjectorOpen, true);
     assert.equal(socket.sent.filter((message) => message.d.requestType === "OpenVideoMixProjector").length, 0);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("cliente OBS abandona um handshake bloqueado e agenda reconexão", async () => {
+  const original = globalThis.WebSocket;
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: HangingWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    }, {
+      connectionTimeoutMs: 25,
+      healthCheckIntervalMs: 10_000,
+      reconnectDelaysMs: [1_000],
+    });
+    client.start();
+    await assert.rejects(() => client.testConnection(), /handshake timed out/);
+    assert.equal(client.status().connected, false);
+    assert.equal(client.status().reconnecting, true);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("evento tardio de um socket antigo não derruba a ligação reconfigurada", async () => {
+  const original = globalThis.WebSocket;
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FakeWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const config = {
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    };
+    const client = new ObsWebSocketClient(config);
+    client.start();
+    await client.testConnection();
+    const oldSocket = FakeWebSocket.instances.at(-1)!;
+    const delayedOldClose = oldSocket.onclose;
+
+    client.reconfigure({ ...config, host: "localhost" });
+    await client.testConnection();
+    const newSocket = FakeWebSocket.instances.at(-1)!;
+    assert.notEqual(newSocket, oldSocket);
+    delayedOldClose?.();
+    assert.equal(client.status().connected, true);
+    assert.equal(newSocket.readyState, FakeWebSocket.OPEN);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("comando de cena é repetido uma vez após uma quebra transitória", async () => {
+  const original = globalThis.WebSocket;
+  RecoveringWebSocket.instances = [];
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: RecoveringWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador", goal: "Golo" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    }, {
+      requestTimeoutMs: 25,
+      healthCheckIntervalMs: 10_000,
+      reconnectDelaysMs: [1_000],
+    });
+    client.start();
+    await client.testConnection();
+
+    const result = await client.setScene("goal");
+    assert.deepEqual(result, { sceneKey: "goal", sceneName: "Golo" });
+    assert.equal(RecoveringWebSocket.instances.length, 2);
+    assert.equal(client.status().connected, true);
+    assert.equal(client.status().currentSceneName, "Golo");
+    assert.equal(
+      RecoveringWebSocket.instances.every((socket) =>
+        socket.sent.some((message) => message.d.requestType === "SetCurrentProgramScene")
+      ),
+      true,
+    );
     client.stop();
   } finally {
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });

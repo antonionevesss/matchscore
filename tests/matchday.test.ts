@@ -7,6 +7,7 @@ import {
   currentClockSeconds,
   formatMatchdayClock,
   isPlayingPeriod,
+  isMatchdayState,
   matchdayValuesChanged,
 } from "../src/domain/matchday";
 
@@ -249,4 +250,13 @@ test("ações sem efeito devolvem o mesmo objeto", () => {
   assert.equal(applyMatchdayAction(state, { type: "SET_PERIOD", period: "FIRST_HALF" }), state);
   state = applyMatchdayAction(state, { type: "START_CLOCK" });
   assert.equal(applyMatchdayAction(state, { type: "START_CLOCK" }), state);
+});
+
+test("validação persistida rejeita valores fracionários, relógios impossíveis e datas inválidas", () => {
+  const state = createInitialState("A", "B", "2026-08-14T17:00:00.000Z");
+  assert.equal(isMatchdayState(state), true);
+  assert.equal(isMatchdayState({ ...state, homeScore: 1.5 }), false);
+  assert.equal(isMatchdayState({ ...state, clockBaseSeconds: 1 }), false);
+  assert.equal(isMatchdayState({ ...state, updatedAt: "não é uma data" }), false);
+  assert.equal(isMatchdayState({ ...state, clockRunning: true, clockStartedAt: null }), false);
 });

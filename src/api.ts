@@ -7,12 +7,13 @@ import { verifyAccessPassword, verifyToken, signToken, type TokenVerification } 
 import { MatchdayStore, ConflictError } from "./store";
 import { TxtWriter } from "./writer";
 import { DEFAULT_OBS_CONFIG, isValidObsSceneKey, normalizeObsConfig, saveObsConfig, type AppConfig, type ObsConfig } from "./config";
-import { ObsWebSocketClient, type ObsSceneKey, type PreviewProjectorResult } from "./obs";
+import { ObsWebSocketClient, type ObsSceneKey } from "./obs";
 import { focusObsWindow, launchObs as launchObsProcess, type ObsLaunchResult } from "./obs-launcher";
 import { isLogCategory, isLogLevel, PersistentLogStore, type AppLogEvent, type LogQuery } from "./log";
 import embeddedUi from "./ui/index.html";
+import packageMetadata from "../package.json" with { type: "json" };
 
-export const APP_VERSION = "1.9.0";
+export const APP_VERSION = packageMetadata.version;
 
 type BunServer = Server<undefined>;
 
@@ -27,8 +28,15 @@ function loadUiHtml(): string {
 }
 
 const UI_HTML = loadUiHtml();
+const SECURITY_RESPONSE_HEADERS = {
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+} as const;
 
-export interface MatchdaySnapshot {
+interface MatchdaySnapshot {
   state: MatchdayState | null;
   undoAvailable: boolean;
   /** Valor autoritativo usado pelo Clock.txt e enviado a todos os painéis. */
@@ -39,7 +47,7 @@ export interface MatchdaySnapshot {
   clockMaxSeconds: number;
 }
 
-export interface HealthReport {
+interface HealthReport {
   checkedAt: string;
   status: "ok" | "degraded";
   uptime: number;
@@ -63,7 +71,11 @@ class HttpError extends Error {
   }
 }
 
-const SSE_HEARTBEAT_MS = 15_000;
+// Keep the stream visibly active well inside Bun's default HTTP idle timeout.
+// The route also disables that timeout, but a frequent application heartbeat
+// lets the browser watchdog distinguish a healthy quiet match from a dead link.
+const SSE_HEARTBEAT_MS = 5_000;
+const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 const MAX_AUTH_ATTEMPTS = 5;
 const AUTH_WINDOW_MS = 60_000;
 const AUTH_LOCK_MS = 60_000;
@@ -94,6 +106,7 @@ export class MatchdayServer {
     config: AppConfig;
     store: MatchdayStore;
     writer: TxtWriter;
+    initialSession?: { state: MatchdayState | null; history: MatchdayState[] };
     localCheck?: (request: Request, server: BunServer) => boolean;
     launchObsProcess?: (configuredPath?: string) => ObsLaunchResult;
     focusObsProcess?: () => boolean;
@@ -101,7 +114,7 @@ export class MatchdayServer {
     this.config = options.config;
     this.store = options.store;
     this.writer = options.writer;
-    this.currentSession = this.store.load();
+    this.currentSession = options.initialSession ?? this.store.load();
     this.obs = new ObsWebSocketClient(options.config.obs, {
       onLog: (event) => this.addLog(event),
     });
@@ -116,6 +129,7 @@ export class MatchdayServer {
     this.server = Bun.serve({
       port: portOverride ?? this.config.port,
       hostname: this.config.bind,
+      maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
       fetch: (request, server) => this.handle(request, server),
     });
     this.heartbeatTimer = setInterval(() => this.sendHeartbeat(), SSE_HEARTBEAT_MS);
@@ -335,7 +349,12 @@ export class MatchdayServer {
         return jsonResponse({ ...snapshot, setupAllowed: this.localCheck(request, server) });
       }
       if (path === "/api/stream" && request.method === "GET") {
-        this.requireAuth(request, url);
+        // EventSource cannot attach an Authorization header, so this is the
+        // only route that accepts the session token in the query string.
+        this.requireAuth(request, url, true);
+        // SSE is intentionally long-lived. Without this, Bun closes a quiet
+        // stream after its default 10-second idle timeout.
+        server.timeout(request, 0);
         return this.streamResponse();
       }
       if (path === "/api/obs/settings" && request.method === "GET") {
@@ -348,13 +367,7 @@ export class MatchdayServer {
       }
       if (path === "/api/obs/test" && request.method === "POST") {
         this.requireAuth(request, url);
-        try {
-          return jsonResponse({ obs: await this.obs.testConnection() });
-        } catch (error) {
-          throw new HttpError(503, error instanceof Error ? error.message : "OBS unavailable.", {
-            obs: this.obs.status(),
-          });
-        }
+        return jsonResponse({ obs: await this.runObsAction(() => this.obs.testConnection()) });
       }
       if (path === "/api/obs/focus" && request.method === "POST") {
         this.requireAuth(request, url);
@@ -368,14 +381,12 @@ export class MatchdayServer {
       }
       if (path === "/api/obs/retry" && request.method === "POST") {
         this.requireAuth(request, url);
-        try {
-          this.obs.start();
-          return jsonResponse({ obs: await this.obs.testConnection() });
-        } catch (error) {
-          throw new HttpError(503, error instanceof Error ? error.message : "OBS unavailable.", {
-            obs: this.obs.status(),
-          });
-        }
+        return jsonResponse({
+          obs: await this.runObsAction(() => {
+            this.obs.start();
+            return this.obs.testConnection();
+          }),
+        });
       }
       if (path === "/api/obs/launch" && request.method === "POST") {
         this.requireAuth(request, url);
@@ -399,14 +410,10 @@ export class MatchdayServer {
       }
       if (path === "/api/obs/preview-projector" && request.method === "POST") {
         this.requireAuth(request, url);
-        try {
-          const result = await this.openPreviewProjector();
-          return jsonResponse({ ...result, obs: this.obs.status() });
-        } catch (error) {
-          throw new HttpError(503, error instanceof Error ? error.message : "OBS unavailable.", {
-            obs: this.obs.status(),
-          });
-        }
+        const projector = this.obsConfig().previewProjector ?? DEFAULT_OBS_CONFIG.previewProjector!;
+        if (!projector.enabled) throw new HttpError(409, "The OBS preview projector is disabled in the configuration.");
+        const result = await this.runObsAction(() => this.obs.openPreviewProjector());
+        return jsonResponse({ ...result, obs: this.obs.status() });
       }
       if (path === "/api/logs" && request.method === "GET") {
         this.requireAuth(request, url);
@@ -429,7 +436,7 @@ export class MatchdayServer {
       if (path === "/api/command" && request.method === "POST") {
         this.requireAuth(request, url);
         const body = await jsonObject(request) as { baseVersion?: unknown; action?: unknown };
-        return await this.handleCommand(body);
+        return this.handleCommand(body);
       }
       if (path === "/api/obs/scene" && request.method === "POST") {
         this.requireAuth(request, url);
@@ -440,14 +447,7 @@ export class MatchdayServer {
         ) {
           throw new HttpError(400, "Invalid OBS scene.");
         }
-        let result: { sceneKey: ObsSceneKey; sceneName: string };
-        try {
-          result = await this.setObsScene(body.sceneKey as ObsSceneKey);
-        } catch (error) {
-          throw new HttpError(503, error instanceof Error ? error.message : "OBS unavailable.", {
-            obs: this.obs.status(),
-          });
-        }
+        const result = await this.runObsAction(() => this.obs.setScene(body.sceneKey as ObsSceneKey));
         return jsonResponse({ ...result, obs: this.obs.status() });
       }
       if (path === "/api/setup" && request.method === "POST") {
@@ -480,9 +480,9 @@ export class MatchdayServer {
     }
   }
 
-  private async handleCommand(
+  private handleCommand(
     body: { baseVersion?: unknown; action?: unknown },
-  ): Promise<Response> {
+  ): Response {
     const baseVersion = Number(body.baseVersion);
     const action = body.action as MatchdayCommandAction | undefined;
     if (!Number.isInteger(baseVersion) || baseVersion < 1) {
@@ -557,16 +557,6 @@ export class MatchdayServer {
     };
   }
 
-  async setObsScene(sceneKey: ObsSceneKey): Promise<{ sceneKey: ObsSceneKey; sceneName: string }> {
-    return this.obs.setScene(sceneKey);
-  }
-
-  async openPreviewProjector(): Promise<PreviewProjectorResult> {
-    const projector = this.obsConfig().previewProjector ?? DEFAULT_OBS_CONFIG.previewProjector!;
-    if (!projector.enabled) throw new Error("The OBS preview projector is disabled in the configuration.");
-    return this.obs.openPreviewProjector();
-  }
-
   private launchObs(): ObsLaunchResult {
     const config = this.obsConfig();
     if (!config.enabled) throw new Error("OBS integration is disabled in the configuration.");
@@ -575,6 +565,16 @@ export class MatchdayServer {
     // here also covers an OBS connection that was reconfigured moments ago.
     this.obs.start();
     return result;
+  }
+
+  private async runObsAction<T>(action: () => T | Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error) {
+      throw new HttpError(503, error instanceof Error ? error.message : "OBS unavailable.", {
+        obs: this.obs.status(),
+      });
+    }
   }
 
   private addLog(event: AppLogEvent): void {
@@ -607,8 +607,8 @@ export class MatchdayServer {
     }
   }
 
-  private requireAuth(request: Request, url: URL): void {
-    const token = bearerToken(request) ?? url.searchParams.get("token");
+  private requireAuth(request: Request, url: URL, allowQueryToken = false): void {
+    const token = bearerToken(request) ?? (allowQueryToken ? url.searchParams.get("token") : null);
     if (!token) throw new HttpError(401, "Authentication required.");
     const result = verifyToken(token, this.config.tokenSecret);
     if (!result.ok) {
@@ -663,18 +663,19 @@ export class MatchdayServer {
           streamController = controller;
           this.subscribers.add(controller);
           controller.enqueue(
-            SSE_ENCODER.encode(`event: state\ndata: ${JSON.stringify(this.snapshot())}\n\n`),
+            SSE_ENCODER.encode(`retry: 1000\nevent: state\ndata: ${JSON.stringify(this.snapshot())}\n\n`),
           );
         },
         cancel: () => {
           if (streamController) this.subscribers.delete(streamController);
           streamController = null;
         },
-      }),
+      }, { highWaterMark: 64 }),
       {
         headers: {
+          ...SECURITY_RESPONSE_HEADERS,
           "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         },
@@ -690,6 +691,13 @@ export class MatchdayServer {
   private sendToSubscribers(payload: Uint8Array): void {
     for (const controller of [...this.subscribers]) {
       try {
+        // Do not let a suspended/slow browser grow an unbounded stream queue.
+        // EventSource reconnects automatically and receives a fresh snapshot.
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          controller.error(new Error("SSE client is not consuming events."));
+          this.subscribers.delete(controller);
+          continue;
+        }
         controller.enqueue(payload);
       } catch {
         this.subscribers.delete(controller);
@@ -698,7 +706,9 @@ export class MatchdayServer {
   }
 
   private sendHeartbeat(): void {
-    this.sendToSubscribers(SSE_ENCODER.encode(": ping\n\n"));
+    this.sendToSubscribers(
+      SSE_ENCODER.encode(`event: heartbeat\ndata: ${JSON.stringify({ serverNowMs: Date.now() })}\n\n`),
+    );
   }
 
 }
@@ -727,7 +737,10 @@ function tokenErrorLabel(result: TokenVerification): string {
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: {
+      ...SECURITY_RESPONSE_HEADERS,
+      "Content-Type": "application/json; charset=utf-8",
+    },
   });
 }
 
@@ -735,6 +748,7 @@ function textResponse(body: string, headers: Record<string, string> = {}): Respo
   return new Response(body, {
     status: 200,
     headers: {
+      ...SECURITY_RESPONSE_HEADERS,
       "Content-Type": "text/plain; charset=utf-8",
       ...headers,
     },
@@ -772,6 +786,10 @@ function parseLogFilters(url: URL): Pick<LogQuery, "category" | "level" | "query
 function htmlResponse(body: string): Response {
   return new Response(body, {
     status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
+    headers: {
+      ...SECURITY_RESPONSE_HEADERS,
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache",
+    },
   });
 }

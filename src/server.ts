@@ -10,7 +10,7 @@ import { configureDiagnostics, diagnosticError } from "./diagnostics";
 import { isProcessAlive } from "./process";
 
 const WATCHDOG_INTERVAL_MS = 5_000;
-const WATCHDOG_MAX_LAG_MS = 10_000;
+const WATCHDOG_MAX_LAG_MS = 2_000;
 // The writer only emits when the displayed second changes, so a short tick
 // keeps Clock.txt and the SSE value aligned without writing 10 files/second.
 const CLOCK_TICK_MS = 100;
@@ -100,12 +100,20 @@ function releaseLock(lockPath: string): void {
   }
 }
 
+function isTailscaleAddress(name: string, address: string): boolean {
+  if (name.toLowerCase().includes("tailscale")) return true;
+  const parts = address.split(".").map(Number);
+  return parts.length === 4 && parts[0] === 100 && (parts[1] ?? 0) >= 64 && (parts[1] ?? 0) <= 127;
+}
+
 function logLanAddresses(port: number): void {
   console.log(`[server] Control available at http://localhost:${port} (local network: http://IP:${port})`);
   for (const [name, addresses] of Object.entries(networkInterfaces())) {
     for (const address of addresses ?? []) {
       if (address.family === "IPv4" && !address.internal) {
-        console.log(`[server]   ${name}: http://${address.address}:${port}`);
+        const isTailscale = isTailscaleAddress(name, address.address);
+        const tag = isTailscale ? " (Tailscale / telemóvel)" : "";
+        console.log(`[server]   ${name}: http://${address.address}:${port}${tag}`);
       }
     }
   }
@@ -235,16 +243,15 @@ function main(): void {
     );
   }
 
-  const app = new MatchdayServer({ config, store, writer });
-
   const session = store.load();
+  const app = new MatchdayServer({ config, store, writer, initialSession: session });
   if (session.state) {
     writer.writeState(session.state, Date.now(), true);
     console.log(
       `[server] Estado restaurado · v${session.state.version} · ${session.state.homeTeam} ${session.state.homeScore}-${session.state.awayScore} ${session.state.awayTeam}`,
     );
   } else {
-    console.log("[server] No active match. Open http://localhost:8080 on the host computer to configure the teams.");
+    console.log(`[server] No active match. Open http://localhost:${config.port} on the host computer to configure the teams.`);
   }
 
   const server = app.start();
@@ -275,7 +282,7 @@ function main(): void {
     const now = Date.now();
     const lag = now - lastTick - WATCHDOG_INTERVAL_MS;
     lastTick = now;
-    if (lag > 2_000) {
+    if (lag > WATCHDOG_MAX_LAG_MS) {
       console.warn(`[watchdog] Event loop lag: ${lag}ms.`);
     }
   }, WATCHDOG_INTERVAL_MS);

@@ -39,11 +39,13 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Tests
-        run: bun test
-
       - name: Build executable
         run: bun run build
+
+      - name: Tests
+        run: bun test
+        env:
+          MATCHDAY_REQUIRE_EXE: "1"
 
       - name: Create clean release package
         shell: pwsh

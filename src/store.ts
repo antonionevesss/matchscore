@@ -3,7 +3,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, ren
 import { dirname } from "node:path";
 import { isMatchdayState, type MatchdayState } from "./domain/matchday";
 
-export interface PersistedSession {
+interface PersistedSession {
   state: MatchdayState | null;
   history: MatchdayState[];
 }
@@ -16,12 +16,10 @@ export class ConflictError extends Error {
 }
 
 export class MatchdayStore {
-  readonly dbPath: string;
-  readonly backupPaths: [string, string];
+  private readonly backupPaths: [string, string];
   private db: Database;
 
   private constructor(dbPath: string, backupPaths: [string, string]) {
-    this.dbPath = dbPath;
     this.backupPaths = backupPaths;
     this.db = openDatabase(dbPath);
     migrate(this.db);
@@ -64,25 +62,11 @@ export class MatchdayStore {
   }
 
   load(): PersistedSession {
-    const row = this.db.query("SELECT state_json, history_json FROM state WHERE id = 1").get() as
-      | { state_json: string; history_json: string }
-      | null;
+    const row = this.db.query("SELECT state_json, history_json, version FROM state WHERE id = 1").get() as StoredSessionRow | null;
     if (!row) return { state: null, history: [] };
-    let state: MatchdayState | null = null;
-    try {
-      const parsed = JSON.parse(row.state_json) as unknown;
-      if (isMatchdayState(parsed)) state = parsed;
-    } catch {
-      state = null;
-    }
-    let history: MatchdayState[] = [];
-    try {
-      const parsed = JSON.parse(row.history_json) as unknown;
-      if (Array.isArray(parsed)) history = parsed.filter(isMatchdayState);
-    } catch {
-      history = [];
-    }
-    return { state, history };
+    const session = parsePersistedSession(row);
+    if (!session) throw new Error("The persisted match session is invalid.");
+    return session;
   }
 
   /**
@@ -166,13 +150,27 @@ function openDatabase(path: string): Database {
   }
 }
 
-function hasValidPersistedState(db: Database): boolean {
-  const row = db.query("SELECT state_json FROM state WHERE id = 1").get() as { state_json: string } | null;
+function hasValidPersistedSession(db: Database): boolean {
+  const row = db.query("SELECT state_json, history_json, version FROM state WHERE id = 1").get() as StoredSessionRow | null;
   if (!row) return true;
+  return parsePersistedSession(row) !== null;
+}
+
+interface StoredSessionRow {
+  state_json: string;
+  history_json: string;
+  version: number;
+}
+
+function parsePersistedSession(row: Pick<StoredSessionRow, "state_json" | "history_json"> & Partial<Pick<StoredSessionRow, "version">>): PersistedSession | null {
   try {
-    return isMatchdayState(JSON.parse(row.state_json) as unknown);
+    const state = JSON.parse(row.state_json) as unknown;
+    const history = JSON.parse(row.history_json) as unknown;
+    if (!isMatchdayState(state) || !Array.isArray(history) || !history.every(isMatchdayState)) return null;
+    if (row.version !== undefined && row.version !== state.version) return null;
+    return { state, history };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -183,7 +181,7 @@ function isDatabaseUsable(dbPath: string): boolean {
   try {
     probe = openDatabase(dbPath);
     migrate(probe);
-    return hasValidPersistedState(probe);
+    return hasValidPersistedSession(probe);
   } catch {
     return false;
   } finally {
@@ -209,9 +207,8 @@ function restoreFromBackup(dbPath: string, backups: [string, string]): boolean {
     if (!looksLikeSqlite(backup)) continue;
     let candidate: Database | null = null;
     try {
-      candidate = openDatabase(backup);
-      migrate(candidate);
-      if (!hasValidPersistedState(candidate)) continue;
+      candidate = new Database(backup, { readonly: true, strict: true });
+      if (!hasValidPersistedSession(candidate)) continue;
       candidate.close();
       candidate = null;
       copyFileSync(backup, dbPath);

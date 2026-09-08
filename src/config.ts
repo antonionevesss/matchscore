@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_TXT_FILES, type TxtFileNames } from "./writer";
-import { hashAccessPassword, isValidAccessPin, randomAccessPin, randomTokenSecret } from "./auth";
+import { hashAccessPassword, isAccessPasswordHash, isValidAccessPin, randomAccessPin, randomTokenSecret } from "./auth";
 
 export interface AppConfig {
   configPath: string;
@@ -33,7 +33,7 @@ export interface ObsConfig {
   previewProjector?: ObsPreviewProjectorConfig;
 }
 
-export interface ObsPreviewProjectorConfig {
+interface ObsPreviewProjectorConfig {
   enabled: boolean;
   /** Índice devolvido pelo OBS; -1 abre numa janela. */
   monitorIndex: number;
@@ -68,13 +68,10 @@ export function isValidObsSceneKey(value: string): boolean {
   return OBS_SCENE_KEY_PATTERN.test(value) && !OBS_RESERVED_KEYS.has(value.toLowerCase());
 }
 
-function normalizeSceneMap(raw: unknown, fallback: Record<string, string>): Record<string, string> {
+function normalizeSceneStrings(raw: unknown, fallback: Record<string, string>): Record<string, string> {
   const source = (raw ?? {}) as Record<string, unknown>;
   const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(fallback)) {
-    if (isValidObsSceneKey(key) && value.trim()) result[key] = value.trim();
-  }
-  for (const [key, value] of Object.entries(source)) {
+  for (const [key, value] of [...Object.entries(fallback), ...Object.entries(source)]) {
     if (!isValidObsSceneKey(key) || typeof value !== "string" || !value.trim()) continue;
     result[key] = value.trim();
   }
@@ -82,15 +79,7 @@ function normalizeSceneMap(raw: unknown, fallback: Record<string, string>): Reco
 }
 
 function normalizeSceneLabels(raw: unknown, scenes: Record<string, string>, fallback: Record<string, string> = {}): Record<string, string> {
-  const source = (raw ?? {}) as Record<string, unknown>;
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(fallback)) {
-    if (isValidObsSceneKey(key) && typeof value === "string" && value.trim()) result[key] = value.trim();
-  }
-  for (const [key, value] of Object.entries(source)) {
-    if (!isValidObsSceneKey(key) || typeof value !== "string" || !value.trim()) continue;
-    result[key] = value.trim();
-  }
+  const result = normalizeSceneStrings(raw, fallback);
   // A label is optional. The web panel uses a translated known label or a
   // humanised key when no custom label was configured.
   return Object.fromEntries(Object.entries(result).filter(([key]) => scenes[key] !== undefined));
@@ -116,7 +105,7 @@ function normalizePreviewProjector(
 export function normalizeObsConfig(raw: unknown, fallback: ObsConfig = DEFAULT_OBS_CONFIG): ObsConfig {
   const source = (raw ?? {}) as Record<string, unknown>;
   const port = Number(source.port ?? fallback.port);
-  const scenes = normalizeSceneMap(source.scenes, fallback.scenes);
+  const scenes = normalizeSceneStrings(source.scenes, fallback.scenes);
   return {
     enabled: source.enabled === undefined ? fallback.enabled : source.enabled === true,
     host: String(source.host ?? fallback.host).trim() || fallback.host,
@@ -132,7 +121,7 @@ export function normalizeObsConfig(raw: unknown, fallback: ObsConfig = DEFAULT_O
   };
 }
 
-export interface LoadConfigOptions {
+interface LoadConfigOptions {
   configPath?: string;
   setPin?: string | null;
 }
@@ -185,8 +174,8 @@ function normalize(raw: unknown, configPath: string): AppConfig {
 }
 
 function defaultPayload(
-  outputDir = DEFAULT_OUTPUT_DIR,
-  accessPinHash = hashAccessPassword(randomAccessPin()),
+  outputDir: string,
+  accessPinHash: string,
 ): Record<string, unknown> {
   return {
     outputDir,
@@ -257,6 +246,9 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     const config = loadConfig({ configPath });
     const payload = readJsonFile(config.configPath) as Record<string, unknown>;
     payload.accessPinHash = hashAccessPassword(pin);
+    // Changing the PIN also invalidates every session token issued with the
+    // previous credentials.
+    payload.tokenSecret = randomTokenSecret();
     writeConfigFile(config.configPath, payload);
     try {
       unlinkSync(join(dirname(config.configPath), "initial-pin.txt"));
@@ -302,7 +294,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     if (!/^[0-9a-f]{32,}$/i.test(config.tokenSecret)) {
       throw new Error(`tokenSecret in ${configPath} must contain at least 32 hexadecimal characters.`);
     }
-    if (!verifyPinHashShape(config.accessPinHash)) {
+    if (!isAccessPasswordHash(config.accessPinHash)) {
       throw new Error(`accessPinHash in ${configPath} is invalid.`);
     }
     return config;
@@ -318,9 +310,4 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   writeConfigFile(configPath, payload);
   writeFileSync(join(dirname(configPath), "initial-pin.txt"), `${initialPin}\n`, "utf8");
   return normalize(payload, configPath);
-}
-
-function verifyPinHashShape(value: string): boolean {
-  const [prefix, salt, digest] = value.split("$");
-  return prefix === "scrypt" && Boolean(salt && digest && /^[0-9a-f]{64}$/i.test(digest));
 }

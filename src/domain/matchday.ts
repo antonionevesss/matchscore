@@ -293,22 +293,28 @@ export function matchdayValuesChanged(a: MatchdayState, b: MatchdayState): boole
 export function isMatchdayState(value: unknown): value is MatchdayState {
   if (!value || typeof value !== "object") return false;
   const s = value as Record<string, unknown>;
+  if (!MATCHDAY_PERIODS.includes(s.period as MatchdayPeriod)) return false;
+  const period = s.period as MatchdayPeriod;
+  const clockStartedAtValid = s.clockStartedAt === null ||
+    typeof s.clockStartedAt === "string" && Number.isFinite(Date.parse(s.clockStartedAt));
   return (
     typeof s.homeTeam === "string" &&
     typeof s.awayTeam === "string" &&
     typeof s.homeScore === "number" &&
-    Number.isFinite(s.homeScore) &&
+    Number.isInteger(s.homeScore) &&
     s.homeScore >= 0 &&
     typeof s.awayScore === "number" &&
-    Number.isFinite(s.awayScore) &&
+    Number.isInteger(s.awayScore) &&
     s.awayScore >= 0 &&
-    MATCHDAY_PERIODS.includes(s.period as MatchdayPeriod) &&
     typeof s.clockBaseSeconds === "number" &&
-    Number.isFinite(s.clockBaseSeconds) &&
+    Number.isInteger(s.clockBaseSeconds) &&
     s.clockBaseSeconds >= 0 &&
+    s.clockBaseSeconds <= MATCHDAY_PERIOD_MAX_SECONDS[period] &&
     typeof s.clockRunning === "boolean" &&
-    (s.clockStartedAt === null || typeof s.clockStartedAt === "string") &&
+    clockStartedAtValid &&
+    (s.clockRunning ? isPlayingPeriod(period) && s.clockStartedAt !== null : s.clockStartedAt === null) &&
     typeof s.updatedAt === "string" &&
+    Number.isFinite(Date.parse(s.updatedAt)) &&
     typeof s.version === "number" &&
     Number.isInteger(s.version) &&
     s.version >= 1

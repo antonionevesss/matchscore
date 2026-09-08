@@ -3,11 +3,20 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { hashAccessPassword, randomTokenSecret } from "../src/auth";
 
 const ROOT = join(import.meta.dir, "..");
 const EXE = join(ROOT, "dist", "MatchdayControl.exe");
+
+function executableAvailable(t: TestContext): boolean {
+  if (existsSync(EXE)) return true;
+  if (process.env.MATCHDAY_REQUIRE_EXE === "1") {
+    assert.fail("dist/MatchdayControl.exe não existe; o build obrigatório não foi executado.");
+  }
+  t.skip("dist/MatchdayControl.exe não existe — corre bun run build primeiro.");
+  return false;
+}
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -45,10 +54,7 @@ async function login(baseUrl: string, pin: string): Promise<string> {
 }
 
 test("exe compilado: primeiro arranque, controlo, kill -9, restauro, lock", { timeout: 60_000 }, async (t) => {
-  if (!existsSync(EXE)) {
-    t.skip("dist/MatchdayControl.exe não existe — corre bun run build primeiro.");
-    return;
-  }
+  if (!executableAvailable(t)) return;
 
   const dir = mkdtempSync(join(tmpdir(), "mc-smoke-"));
   const outputDir = join(dir, "obs");
@@ -224,16 +230,15 @@ test("exe compilado: primeiro arranque, controlo, kill -9, restauro, lock", { ti
       stderr: "ignore",
     });
     assert.equal(await updatedPin.exited, 0, "--set-pin deve aceitar PINs válidos");
+    const pinUpdatedConfig = JSON.parse(readFileSync(configPath, "utf8")) as { tokenSecret: string };
+    assert.notEqual(pinUpdatedConfig.tokenSecret, secret, "mudar o PIN deve invalidar sessões anteriores");
 
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("exe regista erros de arranque num log persistente", { timeout: 20_000 }, async (t) => {
-  if (!existsSync(EXE)) {
-    t.skip("dist/MatchdayControl.exe não existe — corre bun run build primeiro.");
-    return;
-  }
+  if (!executableAvailable(t)) return;
 
   const dir = mkdtempSync(join(tmpdir(), "mc-startup-error-"));
   const configPath = join(dir, "config.json");

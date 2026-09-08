@@ -1,11 +1,10 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 
 const ACCESS_PIN_PREFIX = "scrypt";
 
 /** Gera um PIN numérico para a primeira instalação. */
 export function randomAccessPin(): string {
-  const value = randomBytes(4).readUInt32BE(0) % 900_000;
-  return String(value + 100_000);
+  return String(randomInt(100_000, 1_000_000));
 }
 
 /** Guarda o PIN sem o expor no ficheiro de configuração. */
@@ -19,10 +18,15 @@ export function isValidAccessPin(value: string): boolean {
   return /^\d{6}$/.test(value);
 }
 
+export function isAccessPasswordHash(value: string): boolean {
+  const [prefix, salt, digest, extra] = String(value).split("$");
+  return prefix === ACCESS_PIN_PREFIX && /^[0-9a-f]{32}$/i.test(salt ?? "") && /^[0-9a-f]{64}$/i.test(digest ?? "") && extra === undefined;
+}
+
 export function verifyAccessPassword(value: string, storedHash: string): boolean {
   try {
     const [prefix, salt, digest] = String(storedHash).split("$");
-    if (prefix !== ACCESS_PIN_PREFIX || !salt || !digest || !/^[0-9a-f]{64}$/i.test(digest)) return false;
+    if (!isAccessPasswordHash(storedHash) || prefix !== ACCESS_PIN_PREFIX || !salt || !digest) return false;
     const expected = Buffer.from(digest, "hex");
     const candidate = scryptSync(String(value ?? ""), salt, expected.length);
     return candidate.length === expected.length && timingSafeEqual(candidate, expected);
@@ -35,7 +39,7 @@ export function randomTokenSecret(): string {
   return randomBytes(32).toString("hex");
 }
 
-export interface TokenPayload {
+interface TokenPayload {
   exp: number;
   iat: number;
 }
@@ -70,7 +74,12 @@ export function verifyToken(token: string, secret: string, nowMs = Date.now()): 
   if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, reason: "bad-signature" };
   try {
     const payload = JSON.parse(decodePart(body)) as Partial<TokenPayload>;
-    if (typeof payload.exp !== "number" || payload.exp <= nowMs) return { ok: false, reason: "expired" };
+    const { exp, iat } = payload;
+    if (typeof exp !== "number" || !Number.isFinite(exp)) return { ok: false, reason: "malformed" };
+    if (exp <= nowMs) return { ok: false, reason: "expired" };
+    if (typeof iat !== "number" || !Number.isFinite(iat) || exp <= iat || iat > nowMs + 60_000) {
+      return { ok: false, reason: "malformed" };
+    }
   } catch {
     return { ok: false, reason: "malformed" };
   }

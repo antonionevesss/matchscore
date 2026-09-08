@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { dlopen, FFIType, ptr } from "bun:ffi";
+import { visibleWindowsForProcesses } from "./windows-window";
 
 let kernel32Toolhelp: {
   CreateToolhelp32Snapshot: (flags: number, processId: number) => number | bigint | null;
@@ -41,7 +42,7 @@ export interface ObsLaunchResult {
   processState?: ObsProcessState;
 }
 
-export interface ObsSpawnOptions {
+interface ObsSpawnOptions {
   cwd: string;
   detached: boolean;
   windowsHide: boolean;
@@ -60,6 +61,15 @@ export interface ObsLauncherDependencies {
 }
 
 const OBS_PROCESS_NAMES = ["obs64.exe", "obs.exe"];
+
+function validateConfiguredExecutablePath(path: string): void {
+  if (path.startsWith("\\\\")) {
+    throw new Error("The OBS executable must be installed on a local drive; network paths are not allowed.");
+  }
+  if (!win32.isAbsolute(path) || !OBS_PROCESS_NAMES.includes(win32.basename(path).toLowerCase())) {
+    throw new Error("The configured OBS executable must be an absolute local path to obs64.exe or obs.exe.");
+  }
+}
 
 
 /**
@@ -109,6 +119,7 @@ function findObsExecutable(
 ): string | null {
   const exists = dependencies.exists ?? existsSync;
   if (configuredPath) {
+    validateConfiguredExecutablePath(configuredPath);
     if (exists(configuredPath)) return configuredPath;
     throw new Error(`OBS executable not found at configured path: ${configuredPath}`);
   }
@@ -151,42 +162,48 @@ function findObsOnPath(): string | null {
 export function detectObsProcessState(platform: NodeJS.Platform = process.platform): ObsProcessState {
   if (platform !== "win32") return "unknown";
 
-  if (kernel32Toolhelp) {
-    try {
-      const TH32CS_SNAPPROCESS = 0x00000002;
-      const snapshot = kernel32Toolhelp.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-      if (snapshot) {
-        const entry = Buffer.alloc(568);
-        entry.writeUInt32LE(568, 0);
-        let hasNext = kernel32Toolhelp.Process32FirstW(snapshot, ptr(entry));
-        let found = false;
-        while (hasNext) {
-          const name = entry.toString("utf16le", 44, 564).replace(/\0.*$/, "").toLowerCase();
-          if (name === "obs64.exe" || name === "obs.exe") {
-            found = true;
-            break;
-          }
-          hasNext = kernel32Toolhelp.Process32NextW(snapshot, ptr(entry));
-        }
-        kernel32Toolhelp.CloseHandle(snapshot);
-        return found ? "visible" : "notDetected";
-      }
-    } catch {
-      // Fallback em caso de erro FFI
-    }
-  }
+  const processIds = detectObsProcessIds(platform);
+  if (processIds === null) return "unknown";
+  if (processIds.length === 0) return "notDetected";
 
-  return "unknown";
+  const windows = visibleWindowsForProcesses(new Set(processIds), platform);
+  return windows?.length ? "visible" : "hidden";
 }
 
-/**
- * Async counterpart used by the periodic health check.
- * Ultra-fast in-memory FFI (sub-millisecond) with zero event loop lag.
- */
-export async function detectObsProcessStateAsync(
-  platform: NodeJS.Platform = process.platform,
-): Promise<ObsProcessState> {
-  return detectObsProcessState(platform);
+export function detectObsProcessIds(platform: NodeJS.Platform = process.platform): number[] | null {
+  if (platform !== "win32" || !kernel32Toolhelp) return null;
+
+  const TH32CS_SNAPPROCESS = 0x00000002;
+  let snapshot: number | bigint | null = null;
+  try {
+    snapshot = kernel32Toolhelp.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (isInvalidHandle(snapshot)) return null;
+
+    const processIds: number[] = [];
+    const entry = Buffer.alloc(568);
+    entry.writeUInt32LE(568, 0);
+    let hasNext = kernel32Toolhelp.Process32FirstW(snapshot, ptr(entry));
+    while (hasNext) {
+      const name = entry.toString("utf16le", 44, 564).replace(/\0.*$/, "").toLowerCase();
+      if (OBS_PROCESS_NAMES.includes(name)) processIds.push(entry.readUInt32LE(8));
+      hasNext = kernel32Toolhelp.Process32NextW(snapshot, ptr(entry));
+    }
+    return processIds;
+  } catch {
+    return null;
+  } finally {
+    if (!isInvalidHandle(snapshot)) {
+      try {
+        kernel32Toolhelp.CloseHandle(snapshot);
+      } catch {
+        // The failed probe is already represented by a null return value.
+      }
+    }
+  }
+}
+
+function isInvalidHandle(handle: number | bigint | null): handle is null {
+  return handle === null || handle === 0 || handle === -1 || handle === -1n;
 }
 
 export function focusObsWindow(platform: NodeJS.Platform = process.platform): boolean {
@@ -224,4 +241,3 @@ function spawnObs(executablePath: string, options: ObsSpawnOptions): void {
   });
   (child as unknown as { unref?: () => void }).unref?.();
 }
-

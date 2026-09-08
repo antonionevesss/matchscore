@@ -2,8 +2,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSy
 import { join, resolve } from "node:path";
 import { embedFonts } from "./embed-fonts.ts";
 import { isProcessAlive } from "../src/process";
+import packageMetadata from "../package.json" with { type: "json" };
 
 const root = resolve(import.meta.dir, "..");
+const windowsVersion = `${packageMetadata.version.match(/^\d+\.\d+\.\d+/)?.[0] ?? "0.0.0"}.0`;
 const dist = join(root, "dist");
 mkdirSync(dist, { recursive: true });
 const dataDir = join(dist, "data");
@@ -79,7 +81,7 @@ const result = Bun.spawnSync(
     "--windows-title=Matchday Control",
     "--windows-publisher=Matchday Control contributors",
     "--windows-description=Scoreboard control and OBS scenes",
-    "--windows-version=1.9.0.0",
+    `--windows-version=${windowsVersion}`,
     "--windows-copyright=Matchday Control contributors",
   ],
   { cwd: root, stdout: "inherit", stderr: "inherit" },

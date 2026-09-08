@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MatchdayServer } from "../src/api";
+import { createInitialState } from "../src/domain/matchday";
 import { isLocalObsHost, ObsWebSocketClient } from "../src/obs";
 import { detectObsProcessState } from "../src/obs-launcher";
 import { isProcessAlive } from "../src/process";
@@ -50,7 +51,7 @@ describe("performance e reliability", () => {
         scenes: { matchscore: "Score" },
       },
       {
-        detectObsProcessState: () => {
+        detectObsProcessStateAsync: async () => {
           localProbeCalled = true;
           return "visible";
         },
@@ -61,12 +62,10 @@ describe("performance e reliability", () => {
       }
     );
 
-    const procState = client.refreshProcessState();
     const procStateAsync = await client.refreshProcessStateAsync();
     const projState = await client.refreshPreviewProjectorState();
 
     expect(localProbeCalled).toBe(false);
-    expect(procState).toBe("unknown");
     expect(procStateAsync).toBe("unknown");
     expect(projState).toBe(null);
   });
@@ -93,12 +92,14 @@ describe("performance e reliability", () => {
       tokenSecret: "0123456789abcdef0123456789abcdef",
       tokenTtlMs: 60_000,
     };
+    store.commit(createInitialState("HOME", "AWAY"), []);
     const server = new MatchdayServer({
       config,
       store,
       writer,
     });
 
+    server.applyCommandAction({ type: "SET_PERIOD", period: "FIRST_HALF" });
     server.applyCommandAction({ type: "START_CLOCK" });
 
     const start = performance.now();
@@ -108,7 +109,7 @@ describe("performance e reliability", () => {
     }
     const elapsed = performance.now() - start;
 
-    expect(elapsed).toBeLessThan(100); // 1000 ticks < 100ms (média < 0.1ms/tick)
+    expect(elapsed).toBeLessThan(500); // inclui 100 mudanças reais de segundo/Clock.txt
 
     await server.stop();
     store.close();

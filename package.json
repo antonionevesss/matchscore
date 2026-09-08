@@ -1,7 +1,7 @@
 {
   "name": "matchday-control",
   "version": "1.9.0",
-  "private": false,
+  "private": true,
   "type": "module",
   "description": "Standalone, club-agnostic scoreboard controller for Windows and OBS over a local network",
   "keywords": ["scoreboard", "matchday", "obs", "football", "windows", "bun"],

@@ -347,10 +347,16 @@ test("auth: PIN errado 401, correto dá token; rotas privadas exigem token", asy
 
     const token = await login(harness.baseUrl);
     assert.ok(token.length > 20);
+    // Query-string credentials are reserved for EventSource, which cannot set
+    // the Authorization header. Other endpoints must not accept them.
+    const queryToken = await fetch(`${harness.baseUrl}/api/state?token=${encodeURIComponent(token)}`);
+    assert.equal(queryToken.status, 401);
     const state = await fetch(`${harness.baseUrl}/api/state`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(state.status, 200);
+    assert.equal(state.headers.get("x-frame-options"), "DENY");
+    assert.equal(state.headers.get("x-content-type-options"), "nosniff");
     const body = (await state.json()) as { state: unknown; setupAllowed: boolean; clockSeconds: number };
     assert.equal(body.state, null);
     assert.equal(body.setupAllowed, false);
@@ -609,6 +615,30 @@ test("SSE emite evento de estado no arranque da stream", async () => {
     const { value } = await reader.read();
     const chunk = decoder.decode(value);
     assert.match(chunk, /event: state/);
+    await reader.cancel();
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("SSE permanece ligado além do idle timeout durante uma partida parada", { timeout: 18_000 }, async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const token = await login(harness.baseUrl);
+    const response = await fetch(`${harness.baseUrl}/api/stream?token=${encodeURIComponent(token)}`);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    await reader.read(); // snapshot inicial
+    const startedAt = Date.now();
+    for (let heartbeatIndex = 0; heartbeatIndex < 3; heartbeatIndex += 1) {
+      const heartbeat = await Promise.race([
+        reader.read(),
+        Bun.sleep(6_500).then(() => { throw new Error("SSE heartbeat timed out."); }),
+      ]);
+      assert.equal(heartbeat.done, false);
+      assert.match(decoder.decode(heartbeat.value), /event: heartbeat/);
+    }
+    assert.ok(Date.now() - startedAt >= 12_000, "a stream deve sobreviver muito além do idle timeout de 10s");
     await reader.cancel();
   } finally {
     await harness.stop();

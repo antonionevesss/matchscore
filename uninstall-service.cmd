@@ -1,9 +1,10 @@
 @echo off
 setlocal
+set "MATCHDAY_UNINSTALL_SCRIPT=%~f0"
 fltmc >nul 2>&1
 if errorlevel 1 (
   echo [info] Requesting Administrator permission...
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Start-Process -FilePath '%~f0' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Start-Process -FilePath $env:MATCHDAY_UNINSTALL_SCRIPT -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
   exit /b %errorlevel%
 )
 

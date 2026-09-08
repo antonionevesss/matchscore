@@ -113,6 +113,33 @@ test("estado persistido inválido também cai no backup", () => {
   }
 });
 
+test("histórico inválido ou versão inconsistente também recuperam o backup", () => {
+  for (const corruption of [
+    ["history_json", '[{"not":"valid"}]'],
+    ["version", 99],
+  ] as const) {
+    const dir = tempDir();
+    try {
+      const dbPath = join(dir, "matchday.db");
+      const { store } = MatchdayStore.open(dbPath);
+      const state = { ...createInitialState("A", "B"), homeScore: 7, version: 1 };
+      store.commit(state, []);
+      store.close();
+
+      const db = new Database(dbPath);
+      db.query(`UPDATE state SET ${corruption[0]} = ? WHERE id = 1`).run(corruption[1]);
+      db.close();
+
+      const result = MatchdayStore.open(dbPath);
+      assert.equal(result.restoredFromBackup, true);
+      assert.equal(result.store.load().state?.homeScore, 7);
+      result.store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("sem estado gravado devolve null", () => {
   const dir = tempDir();
   try {

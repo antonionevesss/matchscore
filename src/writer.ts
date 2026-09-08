@@ -18,21 +18,39 @@ export const DEFAULT_TXT_FILES: TxtFileNames = {
   clock: "Clock.txt",
 };
 
+export interface TxtWriterOptions {
+  /** Minimum delay before retrying the same failed output. */
+  failureRetryMs?: number;
+  /** Injectable monotonic-enough wall clock for deterministic tests. */
+  now?: () => number;
+}
+
+const DEFAULT_FAILURE_RETRY_MS = 1_000;
+
 /**
  * Grava os 5 ficheiros `.txt` do marcador:
  * UTF-8, escrita atómica (temp + rename), só escreve quando o valor muda.
  */
 export class TxtWriter {
-  readonly outputDir: string;
-  readonly files: TxtFileNames;
+  private readonly outputDir: string;
+  private readonly files: TxtFileNames;
   private readonly last = new Map<string, string>();
   private readonly failed = new Set<keyof TxtFileNames>();
+  private readonly retryAfter = new Map<keyof TxtFileNames, number>();
+  private readonly failureRetryMs: number;
+  private readonly now: () => number;
   private lastErrorValue: string | null = null;
   private lastWriteAtValue: number | null = null;
 
-  constructor(outputDir: string, files: TxtFileNames = DEFAULT_TXT_FILES) {
+  constructor(
+    outputDir: string,
+    files: TxtFileNames = DEFAULT_TXT_FILES,
+    options: TxtWriterOptions = {},
+  ) {
     this.outputDir = outputDir;
     this.files = files;
+    this.failureRetryMs = Math.max(0, options.failureRetryMs ?? DEFAULT_FAILURE_RETRY_MS);
+    this.now = options.now ?? Date.now;
     try {
       mkdirSync(outputDir, { recursive: true });
     } catch {
@@ -70,13 +88,20 @@ export class TxtWriter {
       clock: formatMatchdayClock(currentClockSeconds(state, nowMs)),
     };
     let ok = true;
+    const attemptAt = this.now();
     for (const key of Object.keys(values) as Array<keyof TxtFileNames>) {
       if (!force && !this.failed.has(key) && this.last.get(key) === values[key]) continue;
+      if (!force && this.failed.has(key) && attemptAt < (this.retryAfter.get(key) ?? 0)) {
+        ok = false;
+        continue;
+      }
       if (!this.write(key, values[key])) {
         this.failed.add(key);
+        this.retryAfter.set(key, attemptAt + this.failureRetryMs);
         ok = false;
       } else {
         this.failed.delete(key);
+        this.retryAfter.delete(key);
       }
     }
     if (this.failed.size > 0) ok = false;
@@ -87,27 +112,29 @@ export class TxtWriter {
   private write(key: keyof TxtFileNames, value: string): boolean {
     const target = join(this.outputDir, this.files[key]);
     const temp = `${target}.${process.pid}.tmp`;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      writeFileSync(temp, value, { encoding: "utf8", flag: "w" });
+      renameSync(temp, target);
+      this.last.set(key, value);
+      this.lastWriteAtValue = this.now();
+      return true;
+    } catch {
       try {
-        writeFileSync(temp, value, { encoding: "utf8", flag: "w" });
-        renameSync(temp, target);
+        // OBS or antivirus software can briefly hold the destination open on
+        // Windows. A direct write is the single fallback for this attempt.
+        writeFileSync(target, value, { encoding: "utf8", flag: "w" });
         this.last.set(key, value);
-        this.lastWriteAtValue = Date.now();
+        this.lastWriteAtValue = this.now();
         return true;
-      } catch {
+      } catch (error) {
         try {
-          writeFileSync(target, value, { encoding: "utf8", flag: "w" });
-          this.last.set(key, value);
-          this.lastWriteAtValue = Date.now();
-          return true;
-        } catch (error) {
-          if (attempt === 2) {
-            this.lastErrorValue = `Falha a escrever ${this.files[key]}: ${error instanceof Error ? error.message : String(error)}`;
-            return false;
-          }
+          unlinkSync(temp);
+        } catch {
+          // No temporary file was created, or it is already gone.
         }
+        this.lastErrorValue = `Falha a escrever ${this.files[key]}: ${error instanceof Error ? error.message : String(error)}`;
+        return false;
       }
     }
-    return false;
   }
 }

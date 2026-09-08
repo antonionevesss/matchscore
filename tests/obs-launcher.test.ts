@@ -77,3 +77,25 @@ test("launcher do OBS explica quando o caminho configurado não existe", () => {
     /OBS executable not found at configured path/,
   );
 });
+
+test("launcher do OBS rejeita executáveis arbitrários configurados remotamente", () => {
+  assert.throws(
+    () => launchObs("C:\\Windows\\System32\\calc.exe", {
+      platform: "win32",
+      isRunning: () => false,
+      exists: () => true,
+    }),
+    /absolute local path to obs64\.exe or obs\.exe/,
+  );
+});
+
+test("launcher do OBS rejeita executáveis numa partilha de rede", () => {
+  assert.throws(
+    () => launchObs("\\\\server\\share\\obs64.exe", {
+      platform: "win32",
+      isRunning: () => false,
+      exists: () => true,
+    }),
+    /network paths are not allowed/,
+  );
+});

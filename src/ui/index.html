@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0B0B09">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Matchday Control</title>
   <style>
     /* __MATCHDAY_FONTS_START__ */
@@ -46,6 +50,10 @@
       background: none;
       cursor: pointer;
       -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
     }
     button:disabled { opacity: .45; cursor: not-allowed; }
     input { font: inherit; color: var(--text); }
@@ -213,6 +221,10 @@
 
     /* ---------- Buttons ---------- */
     .btn {
+      touch-action: manipulation;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
       display: inline-flex; align-items: center; justify-content: center; gap: 8px;
       min-height: 48px; padding: 12px 18px; border-radius: 12px;
       font-size: 14.5px; font-weight: 700; letter-spacing: .02em;
@@ -988,8 +1000,11 @@
       obsFocusing: false,
       obsLaunchBusy: false,
       streamRefreshAt: 0,
+      source: null,
       offlineTimer: null,
       lastServerAt: 0,
+      lastSseAt: 0,
+      lastSnapshotClientMs: 0,
       clockSync: null,
     };
 
@@ -1161,10 +1176,9 @@
       if (element.textContent !== next) element.textContent = next;
     }
 
-    async function api(path, options = {}) {
+    async function apiFetch(path, options = {}) {
       const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timeoutId = controller ? setTimeout(() => controller.abort(), 6_000) : null;
-      const requestStartedAt = clockPerfNow();
       const headers = { ...(options.headers || {}) };
       if (ui.token) headers.Authorization = "Bearer " + ui.token;
       if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -1179,13 +1193,19 @@
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
       }
-      const requestFinishedAt = clockPerfNow();
       if (response.status === 401) {
         logout(true);
         const error = new Error(t("api.expired"));
         error.code = "SESSION_EXPIRED";
         throw error;
       }
+      return response;
+    }
+
+    async function api(path, options = {}) {
+      const requestStartedAt = clockPerfNow();
+      const response = await apiFetch(path, options);
+      const requestFinishedAt = clockPerfNow();
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 409 && payload.snapshot) {
@@ -1328,6 +1348,28 @@
       }, 180);
     }
 
+    /* ---------- screen wake lock (mantém ecrã do telemóvel ativo durante a partida) ---------- */
+    let wakeLock = null;
+    async function requestWakeLock() {
+      if ("wakeLock" in navigator && document.visibilityState === "visible") {
+        try {
+          if (!wakeLock) {
+            wakeLock = await navigator.wakeLock.request("screen");
+            wakeLock.addEventListener("release", () => { wakeLock = null; });
+          }
+        } catch {
+          wakeLock = null;
+        }
+      }
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock) {
+        try { void wakeLock.release(); } catch {}
+        wakeLock = null;
+      }
+    }
+
     function logout(quiet) {
       ui.token = null;
       ui.snapshot = null;
@@ -1348,6 +1390,7 @@
       if (ui.offlineTimer) { clearTimeout(ui.offlineTimer); ui.offlineTimer = null; }
       if (ui.offlineNoticeTimer) { clearTimeout(ui.offlineNoticeTimer); ui.offlineNoticeTimer = null; }
       ui.offlineNoticeDismissedUntil = 0;
+      releaseWakeLock();
       if (!quiet) setNotice("info", t("notice.loggedOut"));
       render();
     }
@@ -1391,6 +1434,24 @@
           render();
         } catch { /* heartbeat */ }
       });
+      source.addEventListener("heartbeat", (event) => {
+        ui.lastSseAt = Date.now();
+        markServerOnline();
+        try {
+          const heartbeat = JSON.parse(event.data);
+          syncClockFromPayload(heartbeat);
+        } catch { /* heartbeat sem payload utilizável */ }
+      });
+    }
+
+    async function startAuthenticatedSession() {
+      await refresh();
+      if (!ui.token) return;
+      connectStream();
+      void refreshHealth();
+      void requestWakeLock();
+      if (ui.page === "status") void refreshLogs();
+      if (ui.page === "settings") void loadObsSettings();
     }
 
     async function login(pin) {
@@ -1405,11 +1466,7 @@
         ui.token = body.token;
         localStorage.setItem("mc_token", ui.token);
         setNotice("success", t("notice.loggedIn"));
-        await refresh();
-        connectStream();
-        void refreshHealth();
-        if (ui.page === "status") void refreshLogs();
-        if (ui.page === "settings") void loadObsSettings();
+        await startAuthenticatedSession();
       } catch (error) {
         setNotice("error", error.message);
         render();
@@ -1421,41 +1478,69 @@
 
     function renderKey() {
       const state = ui.snapshot?.state ?? null;
-      return JSON.stringify([
+      const common = [
         ui.language,
         !!ui.token,
-        state && [
-          state.homeTeam,
-          state.awayTeam,
-          state.homeScore,
-          state.awayScore,
-          state.period,
-          state.clockRunning,
-          state.version,
-        ],
-        ui.setupAllowed,
         ui.page,
+        ui.connection,
+        ui.offlineNoticeDismissedUntil,
+        ui.notice,
+      ];
+      if (!ui.token) return JSON.stringify(common);
+
+      const stateKey = state && [
+        state.homeTeam,
+        state.awayTeam,
+        state.homeScore,
+        state.awayScore,
+        state.period,
+        state.clockRunning,
+        state.version,
+      ];
+      if (ui.page === "status") {
+        return JSON.stringify([
+          ...common,
+          stateKey,
+          ui.obsBusy,
+          ui.health,
+          ui.obs,
+          ui.logs,
+          ui.logsTotal,
+          ui.logsBusy,
+          ui.logFilters,
+          ui.infoBusy,
+          ui.obsTesting,
+          ui.obsFocusing,
+          ui.obsLaunchBusy,
+        ]);
+      }
+      if (ui.page === "settings") {
+        return JSON.stringify([
+          ...common,
+          ui.obsSettings,
+          ui.obsSettingsLoading,
+          ui.obsSettingsBusy,
+          ui.settingsDirty,
+          ui.obsTesting,
+        ]);
+      }
+      const obs = ui.obs;
+      const gameObsKey = obs && [
+        obs.enabled,
+        obs.connected,
+        obs.currentSceneName,
+        obs.scenes,
+        obs.sceneLabels,
+      ];
+      return JSON.stringify([
+        ...common,
+        stateKey,
+        ui.setupAllowed,
         ui.busy,
         ui.obsBusy,
         ui.overtimeEnabled,
         ui.pendingActions.length,
-        ui.connection,
-        ui.obs,
-        ui.health,
-        ui.logs,
-        ui.logsTotal,
-        ui.logsBusy,
-        ui.logFilters,
-        ui.infoBusy,
-        ui.obsSettings,
-        ui.obsSettingsLoading,
-        ui.obsSettingsBusy,
-        ui.settingsDirty,
-        ui.obsTesting,
-        ui.obsFocusing,
-        ui.obsLaunchBusy,
-        ui.offlineNoticeDismissedUntil,
-        ui.notice,
+        gameObsKey,
       ]);
     }
 
@@ -2120,19 +2205,11 @@
 
     async function testObsConnection() {
       if (ui.obsTesting || !ui.obs?.enabled) return;
-      ui.obsTesting = true;
-      render();
-      try {
+      await runObsOperation(["obsTesting"], async () => {
         const payload = await api("/api/obs/test", { method: "POST" });
         ui.obs = payload.obs || ui.obs;
         setNotice("success", t("settings.testSuccess"));
-      } catch (error) {
-        setNotice("error", error.message);
-      } finally {
-        await refreshHealth();
-        ui.obsTesting = false;
-        render();
-      }
+      });
     }
 
     function bindSettingsControls() {
@@ -2181,13 +2258,7 @@
       ui.logsBusy = true;
       render();
       try {
-        const response = await fetch(`/api/logs/export?${logsQueryParams().toString()}`, {
-          headers: { Authorization: "Bearer " + ui.token },
-        });
-        if (response.status === 401) {
-          logout(true);
-          throw new Error(t("api.expired"));
-        }
+        const response = await apiFetch(`/api/logs/export?${logsQueryParams().toString()}`);
         if (!response.ok) throw new Error(t("api.generic"));
         const blob = await response.blob();
         const link = document.createElement("a");
@@ -2205,31 +2276,41 @@
       }
     }
 
+    async function runObsOperation(busyKeys, operation, refreshMode = "always", errorText = null) {
+      for (const key of busyKeys) ui[key] = true;
+      render();
+      let failed = false;
+      try {
+        await operation();
+      } catch (error) {
+        failed = true;
+        if (error.code !== "SESSION_EXPIRED") {
+          setNotice("error", errorText ? errorText(error) : error.message);
+        }
+      } finally {
+        if (refreshMode === "always" || (refreshMode === "error" && failed)) {
+          await refreshHealth();
+        }
+        for (const key of busyKeys) ui[key] = false;
+        render();
+      }
+    }
+
     async function switchObsScene(sceneKey) {
       if (ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected) return;
-      ui.obsBusy = true;
-      render();
-      try {
+      await runObsOperation(["obsBusy"], async () => {
         const payload = await api("/api/obs/scene", {
           method: "POST",
           body: JSON.stringify({ sceneKey }),
         });
         ui.obs = payload.obs ?? ui.obs;
         setNotice("success", t("obs.sceneChanged", { scene: payload.sceneName }));
-      } catch (error) {
-        setNotice("error", error.message);
-        await refreshHealth();
-      } finally {
-        ui.obsBusy = false;
-        render();
-      }
+      }, "error");
     }
 
     async function openObsPreview() {
       if (ui.obsBusy || !ui.obs?.enabled || !ui.obs?.connected || ui.obs?.previewProjector?.enabled === false) return;
-      ui.obsBusy = true;
-      render();
-      try {
+      await runObsOperation(["obsBusy"], async () => {
         const payload = await api("/api/obs/preview-projector", { method: "POST" });
         ui.obs = payload.obs ?? ui.obs;
         const monitorIndex = Number(payload.monitorIndex ?? ui.obs?.previewProjector?.monitorIndex ?? 1);
@@ -2244,74 +2325,37 @@
         } else {
           setNotice("info", t("obs.preview.requestAccepted"));
         }
-      } catch (error) {
-        setNotice("error", error.message);
-        await refreshHealth();
-      } finally {
-        ui.obsBusy = false;
-        render();
-      }
+      }, "error");
     }
 
     async function launchObs() {
       if (ui.obsBusy || !ui.obs?.enabled) return;
-      ui.obsBusy = true;
-      ui.obsLaunchBusy = true;
-      render();
-      try {
+      await runObsOperation(["obsBusy", "obsLaunchBusy"], async () => {
         const payload = await api("/api/obs/launch", { method: "POST" });
         ui.obs = payload.obs ?? ui.obs;
         const launchMessage = payload.processState === "hidden"
           ? t("obs.launch.hidden")
           : payload.alreadyRunning ? t("obs.launch.alreadyRunning") : t("obs.launch.started");
         setNotice(payload.processState === "hidden" ? "error" : payload.alreadyRunning ? "info" : "success", launchMessage);
-        await refreshHealth();
-      } catch (error) {
-        setNotice("error", error.message || t("obs.launch.failed"));
-        await refreshHealth();
-      } finally {
-        ui.obsBusy = false;
-        ui.obsLaunchBusy = false;
-        render();
-      }
+      }, "always", (error) => error.message || t("obs.launch.failed"));
     }
 
     async function retryObsConnection() {
       if (ui.obsBusy || ui.obsTesting || !ui.obs?.enabled) return;
-      ui.obsBusy = true;
-      ui.obsTesting = true;
-      render();
-      try {
+      await runObsOperation(["obsBusy", "obsTesting"], async () => {
         const payload = await api("/api/obs/retry", { method: "POST" });
         ui.obs = payload.obs ?? ui.obs;
         setNotice("success", t("obs.retry.success"));
-      } catch (error) {
-        setNotice("error", error.message);
-      } finally {
-        await refreshHealth();
-        ui.obsBusy = false;
-        ui.obsTesting = false;
-        render();
-      }
+      });
     }
 
     async function focusObs() {
       if (ui.obsBusy || ui.obsFocusing || !ui.obs?.enabled || !["visible", "hidden"].includes(ui.obs.processState)) return;
-      ui.obsBusy = true;
-      ui.obsFocusing = true;
-      render();
-      try {
+      await runObsOperation(["obsBusy", "obsFocusing"], async () => {
         const payload = await api("/api/obs/focus", { method: "POST" });
         ui.obs = payload.obs ?? ui.obs;
         setNotice("success", t("obs.focus"));
-      } catch (error) {
-        setNotice("error", error.message);
-      } finally {
-        await refreshHealth();
-        ui.obsBusy = false;
-        ui.obsFocusing = false;
-        render();
-      }
+      });
     }
 
     /* ---------- edição inline e controlo OBS ---------- */
@@ -2344,7 +2388,6 @@
     }
 
     function openClock() {
-      const state = ui.snapshot.state;
       const periodMax = clockMaxSeconds();
       const total = clockSeconds();
       $("clock-min").value = String(Math.floor(total / 60));
@@ -2414,7 +2457,7 @@
     $("reset-cancel").addEventListener("click", () => $("dlg-reset").close());
     $("reset-confirm").addEventListener("click", () => {
       $("dlg-reset").close();
-      void send({ type: "RESET" });
+      send({ type: "RESET" });
     });
 
     /* ---------- setup ---------- */
@@ -2487,11 +2530,13 @@
 
     // Watchdog da ligação SSE: se a ligação ficar silenciosa >25s (queda de WiFi/IP silenciosa),
     // força a reconexão imediata sem esperar pelo timeout longo do sistema operativo.
+    // Watchdog da ligação SSE: em redes móveis / Tailscale, 12s de silêncio (2-3 heartbeats falhados)
+    // indica socket morto/zombie. Força reconexão imediata sem esperar pelo timeout longo do SO.
     setInterval(() => {
-      if (ui.token && ui.source && ui.connection === "online" && Date.now() - (ui.lastSseAt || 0) > 25_000) {
+      if (ui.token && ui.source && Date.now() - (ui.lastSseAt || 0) > 12_000) {
         connectStream();
       }
-    }, 5000);
+    }, 3000);
 
     document.addEventListener("keydown", (event) => {
       if (!ui.token || !ui.snapshot?.state || event.repeat) return;
@@ -2512,7 +2557,8 @@
     /* ---------- boot ---------- */
     window.addEventListener("online", () => {
       void refresh();
-      if (!ui.source || ui.source.readyState === EventSource.CLOSED) connectStream();
+      connectStream();
+      if (ui.token) void requestWakeLock();
     });
     window.addEventListener("offline", () => {
       ui.connection = "offline";
@@ -2521,18 +2567,18 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && ui.token) {
         void refresh();
-        if (!ui.source || ui.source.readyState === EventSource.CLOSED) connectStream();
+        // No telemóvel, ao desbloquear o ecrã ou voltar da suspensão, o EventSource
+        // frequentemente não fecha (fica readyState 0 ou 1 zombie). Se passaram >6s, reconecta já.
+        if (!ui.source || ui.source.readyState !== EventSource.OPEN || (Date.now() - (ui.lastSseAt || 0) > 6_000)) {
+          connectStream();
+        }
+        void requestWakeLock();
       }
     });
 
     applyStaticTranslations();
     if (ui.token) {
-      void refresh().then(() => {
-        connectStream();
-        void refreshHealth();
-        if (ui.page === "status") void refreshLogs();
-        if (ui.page === "settings") void loadObsSettings();
-      });
+      void startAuthenticatedSession();
     } else {
       render();
       void refreshHealth();
