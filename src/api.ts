@@ -29,7 +29,7 @@ function loadUiHtml(): string {
 
 const UI_HTML = loadUiHtml();
 const SW_SCRIPT = `
-const CACHE_NAME = "matchday-shell-v1";
+const CACHE_NAME = "matchday-shell-v2";
 const ASSETS = ["/", "/index.html"];
 
 self.addEventListener("install", (event) => {
@@ -52,41 +52,21 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
     event.respondWith(
-      new Promise((resolve) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (!settled) {
-            caches.match(event.request).then((cached) => {
-              if (cached && !settled) {
-                settled = true;
-                resolve(cached);
-              }
-            });
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-        }, 1500);
-
-        fetch(event.request)
-          .then((response) => {
-            clearTimeout(timer);
-            if (response.ok) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            }
-            if (!settled) {
-              settled = true;
-              resolve(response);
-            }
-          })
-          .catch(() => {
-            clearTimeout(timer);
-            if (!settled) {
-              settled = true;
-              caches.match(event.request).then((cached) => {
-                resolve(cached || caches.match("/") || new Response("Offline", { status: 503 }));
-              });
-            }
-          });
-      })
+          return response;
+        })
+        .catch(async () => {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          const rootCached = await caches.match("/");
+          if (rootCached) return rootCached;
+          return new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
+        })
     );
   }
 });

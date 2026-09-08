@@ -2344,10 +2344,10 @@
         try { localStorage.setItem("mc_last_obs", JSON.stringify(ui.obs)); } catch {}
         setNotice("success", t("obs.sceneChanged", { scene: payload.sceneName }));
       } catch (error) {
-        if (error.code !== "SESSION_EXPIRED") {
-          const err = error as Error;
-          const isTimeout = err.message === t("api.timeout") || err.name === "AbortError" || err.message.includes("timeout") || err.message.includes("expirou");
-          setNotice("error", isTimeout ? t("obs.sceneTimeout") : err.message);
+        if (error && error.code !== "SESSION_EXPIRED") {
+          const msg = error.message || String(error);
+          const isTimeout = msg === t("api.timeout") || error.name === "AbortError" || msg.includes("timeout") || msg.includes("expirou");
+          setNotice("error", isTimeout ? t("obs.sceneTimeout") : msg);
         }
         await refreshHealth();
       } finally {

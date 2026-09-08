@@ -670,7 +670,7 @@ test("entrega sw.js e responde a ping sem autenticação", async () => {
     assert.equal(swRes.headers.get("service-worker-allowed"), "/");
     assert.match(swRes.headers.get("content-type") || "", /javascript/);
     const swBody = await swRes.text();
-    assert.ok(swBody.includes("matchday-shell-v1"));
+    assert.ok(swBody.includes("matchday-shell-v2"));
 
     const pingRes = await fetch(`${harness.baseUrl}/api/ping`);
     assert.equal(pingRes.status, 204);
