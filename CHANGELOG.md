@@ -2,6 +2,17 @@
 
 All notable changes to Matchday Control are documented here.
 
+## [2.0.2] - 2026-09-09
+
+### Fixed
+
+- Prevented OBS text sources from observing an empty output file by updating existing scoreboard files without truncating them before the replacement content is written.
+- Kept the web/mobile clock aligned on high-latency connections by calibrating its server offset only from HTTP responses with measured round-trip timing; unmeasured SSE timestamps no longer drag the clock behind.
+- Replayed an operator command once after a version conflict, preventing simultaneous controls on two devices from silently dropping a goal or clock action.
+- Replaced raw browser network errors with the localized offline/reconnecting state while preserving the cached match snapshot.
+- Added bounded automatic retries when the OBS preview projector is not ready during the first connection attempt.
+- Added regression coverage for concurrent output readers, high-latency clock synchronization, multi-panel conflicts, offline errors, and projector recovery.
+
 ## [2.0.1] - 2026-09-09
 
 ### Fixed
@@ -91,6 +102,9 @@ All notable changes to Matchday Control are documented here.
 - Improved projector/process detection and reconnection feedback.
 - Added startup diagnostics persistence for failures that occur before the server is ready.
 
+[2.0.2]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.2
+[2.0.1]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.1
+[2.0.0]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.0
 [1.9.0]: https://github.com/antonionevesss/matchscore/releases/tag/v1.9.0
 [1.8.2]: https://github.com/antonionevesss/matchscore/releases/tag/v1.8.2
 [1.8.1]: https://github.com/antonionevesss/matchscore/releases/tag/v1.8.1

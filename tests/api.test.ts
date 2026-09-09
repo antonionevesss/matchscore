@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MatchdayServer } from "../src/api";
+import { APP_VERSION, MatchdayServer } from "../src/api";
 import { hashAccessPassword, randomTokenSecret } from "../src/auth";
 import type { ObsConfig } from "../src/config";
 import type { ObsLaunchResult } from "../src/obs-launcher";
@@ -670,7 +670,7 @@ test("entrega sw.js e responde a ping sem autenticação", async () => {
     assert.equal(swRes.headers.get("service-worker-allowed"), "/");
     assert.match(swRes.headers.get("content-type") || "", /javascript/);
     const swBody = await swRes.text();
-    assert.ok(swBody.includes("matchday-shell-v2"));
+    assert.ok(swBody.includes(`matchday-shell-v${APP_VERSION}`));
 
     const pingRes = await fetch(`${harness.baseUrl}/api/ping`);
     assert.equal(pingRes.status, 204);
@@ -678,4 +678,3 @@ test("entrega sw.js e responde a ping sem autenticação", async () => {
     await harness.stop();
   }
 });
-

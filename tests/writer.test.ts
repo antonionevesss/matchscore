@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,6 +69,30 @@ test("o relógio derivado é escrito em MM:SS", () => {
     };
     writer.writeState(state, Date.now(), true);
     assert.equal(readFileSync(join(dir, "Clock.txt"), "utf8"), "67:32");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("atualiza ficheiros já abertos por um leitor sem deixar conteúdo antigo", () => {
+  const dir = tempDir();
+  try {
+    const writer = new TxtWriter(dir);
+    const initial = createInitialState("EQUIPA MUITO COMPRIDA", "FORA");
+    writer.writeState(initial, Date.now(), true);
+    const target = join(dir, "Home Name.txt");
+    const reader = openSync(target, "r");
+    try {
+      const updated = { ...initial, homeTeam: "A" };
+      assert.equal(writer.writeState(updated, Date.now(), true), true);
+      assert.equal(readFileSync(target, "utf8"), "A");
+
+      const buffer = Buffer.alloc(64);
+      const bytes = readSync(reader, buffer, 0, buffer.length, 0);
+      assert.equal(buffer.toString("utf8", 0, bytes), "A");
+    } finally {
+      closeSync(reader);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

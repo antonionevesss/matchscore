@@ -55,6 +55,33 @@ class FakeWebSocket {
   }
 }
 
+class FlakyProjectorWebSocket extends FakeWebSocket {
+  static projectorAttempts = 0;
+
+  override send(value: string): void {
+    const message = JSON.parse(value) as SentMessage;
+    if (message.op !== 6 || message.d.requestType !== "OpenVideoMixProjector") {
+      super.send(value);
+      return;
+    }
+
+    this.sent.push(message);
+    FlakyProjectorWebSocket.projectorAttempts += 1;
+    const succeeded = FlakyProjectorWebSocket.projectorAttempts > 1;
+    queueMicrotask(() => this.onmessage?.({
+      data: JSON.stringify({
+        op: 7,
+        d: {
+          requestId: message.d.requestId,
+          requestStatus: succeeded
+            ? { result: true }
+            : { result: false, comment: "Projector is not ready." },
+        },
+      }),
+    }));
+  }
+}
+
 class HangingWebSocket {
   static readonly OPEN = 1;
   readyState = 0;
@@ -198,6 +225,43 @@ test("cliente OBS abre o projetor automaticamente ao ligar", async () => {
     assert.equal(client.status().previewProjectorOpen, null);
     assert.equal(socket.sent.some((message) => message.d.requestType === "OpenVideoMixProjector"), true);
     assert.equal(socket.sent.filter((message) => message.d.requestType === "OpenVideoMixProjector").length, 1);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("projetor automático repete uma falha transitória de forma limitada", async () => {
+  const original = globalThis.WebSocket;
+  FakeWebSocket.instances = [];
+  FlakyProjectorWebSocket.projectorAttempts = 0;
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FlakyProjectorWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: true, monitorIndex: 1, autoOpen: true },
+    }, {
+      detectPreviewProjectors: async () => 0,
+      autoProjectorRetryDelaysMs: [1],
+    });
+    client.start();
+    await client.testConnection();
+    await Bun.sleep(25);
+
+    const socket = FakeWebSocket.instances.at(-1)!;
+    assert.equal(
+      socket.sent.filter((message) => message.d.requestType === "OpenVideoMixProjector").length,
+      2,
+    );
+    assert.equal(FlakyProjectorWebSocket.projectorAttempts, 2);
+    assert.equal(client.status().lastError, null);
     client.stop();
   } finally {
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });

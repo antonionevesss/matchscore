@@ -29,7 +29,7 @@ function loadUiHtml(): string {
 
 const UI_HTML = loadUiHtml();
 const SW_SCRIPT = `
-const CACHE_NAME = "matchday-shell-v2.0.1";
+const CACHE_NAME = "matchday-shell-v${APP_VERSION}";
 const ASSETS = ["/", "/index.html"];
 
 self.addEventListener("install", (event) => {
@@ -870,4 +870,3 @@ function serviceWorkerResponse(script: string): Response {
     },
   });
 }
-

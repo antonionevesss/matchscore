@@ -1138,21 +1138,27 @@
       const serverNowMs = Number(payload?.serverNowMs);
       if (!Number.isFinite(serverNowMs)) return;
       const hasRequestTiming = Number.isFinite(requestStartedAt) && Number.isFinite(requestFinishedAt);
-      const clientPerfMs = hasRequestTiming
-        ? (requestStartedAt + requestFinishedAt) / 2
-        : clockPerfNow();
+      const clientPerfMs = hasRequestTiming ? (requestStartedAt + requestFinishedAt) / 2 : clockPerfNow();
+
+      // Eventos SSE transportam a hora do envio, mas não permitem medir o RTT.
+      // Usá-los para corrigir um relógio já calibrado faria o painel convergir
+      // para um atraso igual à latência de rede. Servem apenas de aproximação
+      // inicial até chegar uma resposta HTTP com tempos de ida e volta.
+      if (!hasRequestTiming) {
+        if (!ui.clockSync) ui.clockSync = { serverNowMs, clientPerfMs };
+        return;
+      }
 
       if (ui.clockSync) {
-        const estimated = estimatedServerNowMs();
-        const delta = serverNowMs - estimated;
+        const estimatedAtSample = ui.clockSync.serverNowMs + (clientPerfMs - ui.clockSync.clientPerfMs);
+        const delta = serverNowMs - estimatedAtSample;
         if (Math.abs(delta) > 1000) {
           ui.clockSync = { serverNowMs, clientPerfMs };
-        } else if (hasRequestTiming) {
-          ui.clockSync.serverNowMs += delta * 0.5;
-          ui.clockSync.clientPerfMs = clientPerfMs;
-        } else if (Math.abs(delta) > 300) {
-          ui.clockSync.serverNowMs += delta * 0.1;
-          ui.clockSync.clientPerfMs = clientPerfMs;
+        } else {
+          ui.clockSync = {
+            serverNowMs: estimatedAtSample + delta * 0.5,
+            clientPerfMs,
+          };
         }
       } else {
         ui.clockSync = { serverNowMs, clientPerfMs };
@@ -1215,9 +1221,15 @@
         response = await fetch(path, { ...options, headers, signal: controller?.signal });
       } catch (err) {
         if (err && err.name === "AbortError") {
-          throw new Error(t("api.timeout"));
+          const timeoutError = new Error(t("api.timeout"));
+          timeoutError.code = "TIMEOUT";
+          markServerOffline();
+          throw timeoutError;
         }
-        throw err;
+        const networkError = new Error(t("notice.offline"));
+        networkError.code = "NETWORK_ERROR";
+        markServerOffline();
+        throw networkError;
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
       }
@@ -1242,11 +1254,17 @@
         }
         throw new Error(payload.error || t("api.generic"));
       }
-      // Apenas respostas que representam um snapshot podem calibrar o relógio.
-      if (payload?.state !== undefined || payload?.snapshot?.state !== undefined) {
-        syncClockFromPayload(payload?.snapshot ?? payload, requestStartedAt, requestFinishedAt);
+      // Qualquer resposta com a hora do servidor e RTT medido pode manter o
+      // offset calibrado; /api/health faz isto periodicamente durante o jogo.
+      const clockPayload = payload?.snapshot ?? payload;
+      if (Number.isFinite(Number(clockPayload?.serverNowMs))) {
+        syncClockFromPayload(clockPayload, requestStartedAt, requestFinishedAt);
       }
       return payload;
+    }
+
+    function isConnectivityError(error) {
+      return error?.code === "NETWORK_ERROR" || error?.code === "TIMEOUT";
     }
 
     async function refresh() {
@@ -1258,6 +1276,7 @@
         render();
       } catch (error) {
         if (error.code === "SESSION_EXPIRED") return;
+        if (isConnectivityError(error)) return;
         setNotice("error", error.message);
         render();
       }
@@ -1275,6 +1294,11 @@
         ui.offlineNoticeTimer = null;
       }
       ui.offlineNoticeDismissedUntil = 0;
+    }
+
+    function markServerOffline() {
+      ui.connection = "offline";
+      render();
     }
 
     function acceptSnapshot(payload, requestStartedAt = null, requestFinishedAt = null) {
@@ -1312,27 +1336,37 @@
       try {
         while (ui.pendingActions.length > 0 && ui.token && ui.snapshot?.state) {
           const action = ui.pendingActions.shift();
-          const state = ui.snapshot.state;
-          try {
-            const result = await api("/api/command", {
-              method: "POST",
-              body: JSON.stringify({ baseVersion: state.version, action }),
-            });
-            if (result.resynced) {
-              acceptSnapshot(result.snapshot);
+          let completed = false;
+          let conflictRetries = 0;
+          while (!completed && ui.token && ui.snapshot?.state) {
+            const state = ui.snapshot.state;
+            try {
+              const result = await api("/api/command", {
+                method: "POST",
+                body: JSON.stringify({ baseVersion: state.version, action }),
+              });
+              if (result.resynced) {
+                acceptSnapshot(result.snapshot);
+                if (conflictRetries === 0) {
+                  conflictRetries += 1;
+                  continue;
+                }
+                ui.pendingActions.length = 0;
+                setNotice("info", t("notice.resynced"));
+                break;
+              }
+              acceptSnapshot(result);
+              if (action?.type === "SET_TEAMS") ui.teamDraft = null;
+              if (action?.type === "RESET") ui.overtimeEnabled = false;
+              completed = true;
+            } catch (error) {
               ui.pendingActions.length = 0;
-              setNotice("info", t("notice.resynced"));
+              if (error.code === "SESSION_EXPIRED") return;
+              if (!isConnectivityError(error)) setNotice("error", error.message);
               break;
             }
-            acceptSnapshot(result);
-            if (action?.type === "SET_TEAMS") ui.teamDraft = null;
-            if (action?.type === "RESET") ui.overtimeEnabled = false;
-          } catch (error) {
-            ui.pendingActions.length = 0;
-            if (error.code === "SESSION_EXPIRED") return;
-            setNotice("error", error.message);
-            break;
           }
+          if (!completed) break;
           render();
         }
       } finally {

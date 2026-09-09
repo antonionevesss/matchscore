@@ -1,4 +1,14 @@
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { currentClockSeconds, formatMatchdayClock, type MatchdayState } from "./domain/matchday";
 
@@ -26,10 +36,11 @@ export interface TxtWriterOptions {
 }
 
 const DEFAULT_FAILURE_RETRY_MS = 1_000;
+const MAX_EXPECTED_OUTPUT_BYTES = 64 * 1024;
 
 /**
  * Grava os 5 ficheiros `.txt` do marcador:
- * UTF-8, escrita atómica (temp + rename), só escreve quando o valor muda.
+ * UTF-8, sem janela de truncagem visível aos leitores, e só quando o valor muda.
  */
 export class TxtWriter {
   private readonly outputDir: string;
@@ -113,10 +124,10 @@ export class TxtWriter {
   private write(key: keyof TxtFileNames, value: string): boolean {
     const target = join(this.outputDir, this.files[key]);
     try {
-      // Escrita direta in-place: no Windows, o CreateFile com FILE_SHARE_READ | FILE_SHARE_WRITE
-      // tem sucesso mesmo com o OBS a ler o ficheiro. Para ficheiros minúsculos (<=48 bytes),
-      // a escrita é atómica no buffer do SO e evita colisões EPERM de renameSync.
-      writeFileSync(target, value, { encoding: "utf8", flag: "w" });
+      // Abre sem O_TRUNC: o OBS nunca observa um ficheiro vazio entre o open e
+      // o write. Quando o novo valor é menor, escreve primeiro espaços sobre o
+      // sufixo antigo e só depois encurta o ficheiro.
+      this.writeExistingFileInPlace(target, value);
       this.last.set(key, value);
       this.lastWriteAtValue = this.now();
       return true;
@@ -137,6 +148,28 @@ export class TxtWriter {
         this.lastErrorValue = `Falha a escrever ${this.files[key]}: ${error instanceof Error ? error.message : String(error)}`;
         return false;
       }
+    }
+  }
+
+  private writeExistingFileInPlace(target: string, value: string): void {
+    const handle = openSync(target, "r+");
+    try {
+      const previousSize = fstatSync(handle).size;
+      if (previousSize > MAX_EXPECTED_OUTPUT_BYTES) {
+        throw new Error(`Output file is unexpectedly large (${previousSize} bytes).`);
+      }
+
+      const content = Buffer.from(value, "utf8");
+      const next = previousSize > content.length
+        ? Buffer.concat([content, Buffer.alloc(previousSize - content.length, 0x20)])
+        : content;
+      const written = writeSync(handle, next, 0, next.length, 0);
+      if (written !== next.length) {
+        throw new Error(`Incomplete output write (${written}/${next.length} bytes).`);
+      }
+      if (previousSize !== content.length) ftruncateSync(handle, content.length);
+    } finally {
+      closeSync(handle);
     }
   }
 }

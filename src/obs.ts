@@ -19,6 +19,7 @@ interface ObsWebSocketClientOptions {
   connectionTimeoutMs?: number;
   healthCheckIntervalMs?: number;
   reconnectDelaysMs?: readonly number[];
+  autoProjectorRetryDelaysMs?: readonly number[];
 }
 
 export interface ObsStatus {
@@ -69,6 +70,7 @@ const REQUEST_TIMEOUT_MS = 3_000;
 const CONNECTION_TIMEOUT_MS = 5_000;
 const CONNECTION_HEALTH_INTERVAL_MS = 5_000;
 const RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 5_000, 10_000];
+const AUTO_PROJECTOR_RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -113,6 +115,8 @@ export class ObsWebSocketClient {
   private stopped = false;
   private identified = false;
   private autoProjectorAttempted = false;
+  private autoProjectorRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoProjectorRetryAttempt = 0;
   private previewProjectorRequested = false;
   private previewProjectorOpen: boolean | null = null;
   private previewProjectorCount: number | null = null;
@@ -135,6 +139,7 @@ export class ObsWebSocketClient {
   private readonly connectionTimeoutMs: number;
   private readonly healthCheckIntervalMs: number;
   private readonly reconnectDelaysMs: readonly number[];
+  private readonly autoProjectorRetryDelaysMs: readonly number[];
   private processRefresh: Promise<ObsProcessState> | null = null;
 
   constructor(config?: ObsConfig, options: ObsWebSocketClientOptions = {}) {
@@ -148,6 +153,9 @@ export class ObsWebSocketClient {
     this.reconnectDelaysMs = options.reconnectDelaysMs?.length
       ? options.reconnectDelaysMs.map((delay) => Math.max(0, delay))
       : RECONNECT_DELAYS_MS;
+    this.autoProjectorRetryDelaysMs = options.autoProjectorRetryDelaysMs?.length
+      ? options.autoProjectorRetryDelaysMs.map((delay) => Math.max(0, delay))
+      : AUTO_PROJECTOR_RETRY_DELAYS_MS;
   }
 
   reconfigure(config: ObsConfig): void {
@@ -666,6 +674,7 @@ export class ObsWebSocketClient {
       this.previewProjectorOpen = null;
       this.lastPreviewProjectorRequestAt = Date.now();
       this.autoProjectorAttempted = true;
+      this.autoProjectorRetryAttempt = 0;
       this.lastError = null;
       this.log("projector", "info", "OBS accepted the preview projector request; checking the window.");
       return { monitorIndex, alreadyOpen: false };
@@ -711,6 +720,9 @@ export class ObsWebSocketClient {
   }
 
   private resetProjectorTracking(): void {
+    if (this.autoProjectorRetryTimer) clearTimeout(this.autoProjectorRetryTimer);
+    this.autoProjectorRetryTimer = null;
+    this.autoProjectorRetryAttempt = 0;
     this.autoProjectorAttempted = false;
     this.previewProjectorRequested = false;
     this.previewProjectorOpen = null;
@@ -755,10 +767,37 @@ export class ObsWebSocketClient {
 
   private maybeOpenPreviewProjector(): void {
     const projector = this.config.previewProjector;
-    if (!projector?.enabled || !projector.autoOpen || this.autoProjectorAttempted) return;
+    if (
+      !projector?.enabled ||
+      !projector.autoOpen ||
+      this.autoProjectorAttempted ||
+      this.autoProjectorRetryTimer
+    ) return;
     this.autoProjectorAttempted = true;
-    void this.openPreviewProjector().catch((error) => {
-      this.lastError = `Preview projector: ${asError(error).message}`;
-    });
+    void this.openPreviewProjector()
+      .then(() => {
+        this.autoProjectorRetryAttempt = 0;
+      })
+      .catch((error) => {
+        this.lastError = `Preview projector: ${asError(error).message}`;
+        this.autoProjectorAttempted = false;
+        this.scheduleAutoProjectorRetry();
+      });
+  }
+
+  private scheduleAutoProjectorRetry(): void {
+    if (
+      this.stopped ||
+      !this.identified ||
+      this.autoProjectorRetryTimer ||
+      this.autoProjectorRetryAttempt >= this.autoProjectorRetryDelaysMs.length
+    ) return;
+    const delay = this.autoProjectorRetryDelaysMs[this.autoProjectorRetryAttempt];
+    this.autoProjectorRetryAttempt += 1;
+    this.autoProjectorRetryTimer = setTimeout(() => {
+      this.autoProjectorRetryTimer = null;
+      this.maybeOpenPreviewProjector();
+    }, delay);
+    this.autoProjectorRetryTimer.unref?.();
   }
 }
