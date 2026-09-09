@@ -2,6 +2,17 @@
 
 All notable changes to Matchday Control are documented here.
 
+## [2.0.1] - 2026-09-09
+
+### Fixed
+
+- Eliminated clock second skipping on OBS and web/mobile UI by replacing `renameSync` with direct in-place writes (`writeFileSync`) for scoreboard files, avoiding Windows `EPERM` handle sharing collisions with OBS Studio.
+- Reduced failed write backoff delay for the match clock from 1000ms to 50ms (next tick), preventing 1-second write lockouts.
+- Increased server clock evaluation frequency from 100ms to 25ms (`CLOCK_TICK_MS = 25`), aligning `Clock.txt` file updates within ~12ms of the second transition and eliminating beat-frequency aliasing with OBS's 1.0s file polling timer.
+- Decoupled SSE snapshot broadcasting from disk I/O so client updates fire immediately when the mathematical clock second changes.
+- Synchronized client UI clock extrapolation to continuous monotonic server epoch time (`estimatedServerNowMs()`), eliminating phase jitter and stutters caused by network latency variations over 5G and Tailscale.
+- Accelerated UI display timer to 50ms for responsive, seamless second transitions.
+
 ## [2.0.0] - 2026-09-08
 
 ### Added

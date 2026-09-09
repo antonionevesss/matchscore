@@ -11,9 +11,10 @@ import { isProcessAlive } from "./process";
 
 const WATCHDOG_INTERVAL_MS = 5_000;
 const WATCHDOG_MAX_LAG_MS = 2_000;
-// The writer only emits when the displayed second changes, so a short tick
-// keeps Clock.txt and the SSE value aligned without writing 10 files/second.
-const CLOCK_TICK_MS = 100;
+// The writer only emits when the displayed second changes. A 25ms tick ensures
+// the second change is written to Clock.txt and broadcast within ~12ms of the
+// second boundary, eliminating phase drift and aliasing with OBS's 1.0s poll.
+const CLOCK_TICK_MS = 25;
 
 function argValue(name: string): string | undefined {
   const index = process.argv.indexOf(name);

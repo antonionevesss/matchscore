@@ -97,7 +97,8 @@ export class TxtWriter {
       }
       if (!this.write(key, values[key])) {
         this.failed.add(key);
-        this.retryAfter.set(key, attemptAt + this.failureRetryMs);
+        const retryDelay = key === "clock" ? Math.min(50, this.failureRetryMs) : this.failureRetryMs;
+        this.retryAfter.set(key, attemptAt + retryDelay);
         ok = false;
       } else {
         this.failed.delete(key);
@@ -111,18 +112,19 @@ export class TxtWriter {
 
   private write(key: keyof TxtFileNames, value: string): boolean {
     const target = join(this.outputDir, this.files[key]);
-    const temp = `${target}.${process.pid}.tmp`;
     try {
-      writeFileSync(temp, value, { encoding: "utf8", flag: "w" });
-      renameSync(temp, target);
+      // Escrita direta in-place: no Windows, o CreateFile com FILE_SHARE_READ | FILE_SHARE_WRITE
+      // tem sucesso mesmo com o OBS a ler o ficheiro. Para ficheiros minúsculos (<=48 bytes),
+      // a escrita é atómica no buffer do SO e evita colisões EPERM de renameSync.
+      writeFileSync(target, value, { encoding: "utf8", flag: "w" });
       this.last.set(key, value);
       this.lastWriteAtValue = this.now();
       return true;
     } catch {
+      const temp = `${target}.${process.pid}.tmp`;
       try {
-        // OBS or antivirus software can briefly hold the destination open on
-        // Windows. A direct write is the single fallback for this attempt.
-        writeFileSync(target, value, { encoding: "utf8", flag: "w" });
+        writeFileSync(temp, value, { encoding: "utf8", flag: "w" });
+        renameSync(temp, target);
         this.last.set(key, value);
         this.lastWriteAtValue = this.now();
         return true;

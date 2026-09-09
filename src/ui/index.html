@@ -1147,8 +1147,11 @@
         const delta = serverNowMs - estimated;
         if (Math.abs(delta) > 1000) {
           ui.clockSync = { serverNowMs, clientPerfMs };
-        } else {
-          ui.clockSync.serverNowMs += delta * 0.2;
+        } else if (hasRequestTiming) {
+          ui.clockSync.serverNowMs += delta * 0.5;
+          ui.clockSync.clientPerfMs = clientPerfMs;
+        } else if (Math.abs(delta) > 300) {
+          ui.clockSync.serverNowMs += delta * 0.1;
           ui.clockSync.clientPerfMs = clientPerfMs;
         }
       } else {
@@ -1167,21 +1170,19 @@
       if (!state) return Number.isFinite(serverClock) ? Math.max(0, Math.floor(serverClock)) : 0;
 
       if (state.clockRunning) {
-        // O servidor emite SSE no instante exato em que o Clock.txt muda em disco.
-        // Usamos DIRETAMENTE o clockSeconds do servidor, garantindo sincronização
-        // matemática a 100% com o ficheiro de texto lido pelo OBS.
-        // Se a rede oscilar temporariamente (>1.5s), extrapolamos localmente de forma contínua.
-        if (Number.isFinite(serverClock) && ui.lastSnapshotClientMs) {
-          const timeSinceSnapshot = (clockPerfNow() - ui.lastSnapshotClientMs) / 1000;
-          const extraElapsed = Math.max(0, Math.floor(timeSinceSnapshot));
-          const current = serverClock + extraElapsed;
-          return Math.min(clockMaxSeconds(), Math.max(0, current));
-        }
-
+        // Cálculo contínuo autoritativo: usa a mesma fórmula exata do servidor (base + decorrido),
+        // garantindo 100% de sincronismo com o Clock.txt do OBS sem saltos de segundo provocados por
+        // latência de rede/SSE.
         const started = state.clockStartedAt ? Date.parse(state.clockStartedAt) : NaN;
         if (Number.isFinite(started)) {
           const elapsed = Math.max(0, Math.floor((estimatedServerNowMs() - started) / 1000));
           return Math.min(clockMaxSeconds(), Math.max(0, state.clockBaseSeconds + elapsed));
+        }
+
+        if (Number.isFinite(serverClock) && ui.lastSnapshotClientMs) {
+          const timeSinceSnapshot = (clockPerfNow() - ui.lastSnapshotClientMs) / 1000;
+          const extraElapsed = Math.max(0, Math.floor(timeSinceSnapshot));
+          return Math.min(clockMaxSeconds(), Math.max(0, serverClock + extraElapsed));
         }
       }
 
@@ -2575,7 +2576,7 @@
     setInterval(refreshHealth, 5000);
     // O servidor continua a ser a fonte de verdade; este timer apenas anima
     // o valor local entre snapshots, sem reconstruir o DOM a cada segundo.
-    setInterval(updateClockDisplay, 100);
+    setInterval(updateClockDisplay, 50);
 
     // Watchdog da ligação SSE: se a ligação ficar silenciosa >25s (queda de WiFi/IP silenciosa),
     // força a reconexão imediata sem esperar pelo timeout longo do sistema operativo.

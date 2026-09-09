@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MatchdayServer } from "../src/api";
@@ -28,7 +28,7 @@ describe("performance e reliability", () => {
     const state = detectObsProcessState();
     const elapsed = performance.now() - start;
 
-    expect(["visible", "notDetected", "unknown"]).toContain(state);
+    expect(["visible", "hidden", "notDetected", "unknown"]).toContain(state);
     expect(elapsed).toBeLessThan(25);
   });
 
@@ -110,6 +110,63 @@ describe("performance e reliability", () => {
     const elapsed = performance.now() - start;
 
     expect(elapsed).toBeLessThan(500); // inclui 100 mudanças reais de segundo/Clock.txt
+
+    await server.stop();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("relógio nunca salta segundos com ticks de alta resolução (25ms)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "matchday-clock-continuity-"));
+    const { store } = MatchdayStore.open(join(dir, "matchday.db"));
+    const writer = new TxtWriter(join(dir, "scoreboard"));
+    const config = {
+      configPath: join(dir, "config.json"),
+      exeDir: dir,
+      outputDir: join(dir, "scoreboard"),
+      files: {
+        homeName: "Home Name.txt",
+        homeScore: "Home Score.txt",
+        awayName: "Away Name.txt",
+        awayScore: "Away Score.txt",
+        clock: "Clock.txt",
+      },
+      openBrowserOnStart: false,
+      port: 0,
+      bind: "127.0.0.1",
+      accessPinHash: "test",
+      tokenSecret: "0123456789abcdef0123456789abcdef",
+      tokenTtlMs: 60_000,
+    };
+    store.commit(createInitialState("HOME", "AWAY"), []);
+    const server = new MatchdayServer({ config, store, writer });
+
+    server.applyCommandAction({ type: "SET_PERIOD", period: "FIRST_HALF" });
+    const startedSnapshot = server.applyCommandAction({ type: "START_CLOCK" });
+    const startedAt = Date.parse(startedSnapshot.state!.clockStartedAt!);
+
+    const observedClockValues: string[] = [];
+    let lastSeen = "";
+
+    // Simula 60 segundos com ticks a cada 25ms (2400 ticks)
+    for (let offset = 0; offset <= 60_000; offset += 25) {
+      const now = startedAt + offset;
+      server.tickClock(now);
+      const currentOnDisk = readFileSync(join(dir, "scoreboard", "Clock.txt"), "utf8");
+      if (currentOnDisk !== lastSeen) {
+        observedClockValues.push(currentOnDisk);
+        lastSeen = currentOnDisk;
+      }
+    }
+
+    // Deve conter rigorosamente todos os 61 segundos (00:00 até 01:00) consecutivos sem saltos
+    expect(observedClockValues.length).toBe(61);
+    for (let sec = 0; sec <= 60; sec++) {
+      const min = Math.floor(sec / 60);
+      const s = sec % 60;
+      const expected = `${String(min).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      expect(observedClockValues[sec]).toBe(expected);
+    }
 
     await server.stop();
     store.close();

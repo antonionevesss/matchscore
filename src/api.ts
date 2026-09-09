@@ -29,7 +29,7 @@ function loadUiHtml(): string {
 
 const UI_HTML = loadUiHtml();
 const SW_SCRIPT = `
-const CACHE_NAME = "matchday-shell-v2";
+const CACHE_NAME = "matchday-shell-v2.0.1";
 const ASSETS = ["/", "/index.html"];
 
 self.addEventListener("install", (event) => {
@@ -142,6 +142,7 @@ export class MatchdayServer {
   private readonly authAttempts = new Map<string, AuthAttempt>();
   private readonly logStore: PersistentLogStore;
   private currentSession: { state: MatchdayState | null; history: MatchdayState[] } = { state: null, history: [] };
+  private lastTickClockSeconds: number | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private authCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private server: BunServer | null = null;
@@ -159,6 +160,7 @@ export class MatchdayServer {
     this.store = options.store;
     this.writer = options.writer;
     this.currentSession = options.initialSession ?? this.store.load();
+    this.lastTickClockSeconds = this.currentSession.state ? currentClockSeconds(this.currentSession.state) : null;
     this.obs = new ObsWebSocketClient(options.config.obs, {
       onLog: (event) => this.addLog(event),
     });
@@ -210,10 +212,15 @@ export class MatchdayServer {
   tickClock(nowMs = Date.now()): void {
     const state = this.currentSession.state;
     if (!state) return;
-    const previousClock = this.writer.lastValue("clock");
+    const currentSeconds = currentClockSeconds(state, nowMs);
+    const clockChanged = this.lastTickClockSeconds !== currentSeconds;
+
     this.writer.writeState(state, nowMs, false);
-    const nextClock = this.writer.lastValue("clock");
-    if (nextClock !== previousClock) this.broadcast(this.snapshotFromSession(this.currentSession, nowMs));
+
+    if (clockChanged) {
+      this.lastTickClockSeconds = currentSeconds;
+      this.broadcast(this.snapshotFromSession(this.currentSession, nowMs));
+    }
   }
 
   async stop(): Promise<void> {
@@ -247,6 +254,7 @@ export class MatchdayServer {
     if (!result.applied) return this.snapshot();
     this.store.commit(result.state, result.history);
     this.currentSession = { state: result.state, history: result.history };
+    this.lastTickClockSeconds = currentClockSeconds(result.state, nowMs);
     this.writer.writeState(result.state, nowMs, false);
     this.addLog({ category: "match", level: "info", message: this.describeMatchAction(action, result.state) });
     const snapshot = this.snapshotFromSession(this.currentSession, nowMs);
@@ -579,6 +587,7 @@ export class MatchdayServer {
     }
     this.store.commit(state, history);
     this.currentSession = { state, history };
+    this.lastTickClockSeconds = currentClockSeconds(state, nowMs);
     this.writer.writeState(state, nowMs, true);
     const snapshot = this.snapshotFromSession(this.currentSession, nowMs);
     this.addLog({ category: "match", level: "success", message: `Match configured: ${homeTeam} vs ${awayTeam}.` });
