@@ -26,6 +26,8 @@ export interface ObsStatus {
   enabled: boolean;
   connected: boolean;
   host: string;
+  backupHost: string;
+  activeHost: string | null;
   port: number;
   passwordSet: boolean;
   scenes: ObsConfig["scenes"];
@@ -124,6 +126,7 @@ export class ObsWebSocketClient {
   private previewProjectorOpening: Promise<PreviewProjectorResult> | null = null;
   private lastPreviewProjectorRequestAt = 0;
   private currentSceneName: string | null = null;
+  private activeHost: string | null = null;
   private lastError: string | null = null;
   private lastConnectedAt: string | null = null;
   private lastDisconnectedAt: string | null = null;
@@ -163,6 +166,7 @@ export class ObsWebSocketClient {
     // Delayed events from the previous socket are ignored by its generation.
     this.stop();
     this.config = normalizeObsConfig(config);
+    this.activeHost = null;
     this.lastError = null;
     this.processState = "unknown";
     this.processLastCheckedAt = null;
@@ -209,6 +213,8 @@ export class ObsWebSocketClient {
       enabled: this.config.enabled,
       connected: this.identified && this.socket?.readyState === WebSocket.OPEN,
       host: this.config.host,
+      backupHost: this.config.backupHost ?? "",
+      activeHost: this.activeHost,
       port: this.config.port,
       passwordSet: Boolean(this.config.password),
       scenes: this.config.scenes,
@@ -238,7 +244,8 @@ export class ObsWebSocketClient {
       this.processLastCheckedAt = new Date().toISOString();
       return this.processState;
     }
-    if (!isLocalObsHost(this.config.host)) {
+    const currentHost = this.activeHost || this.config.host;
+    if (!isLocalObsHost(currentHost)) {
       this.processState = this.identified ? "visible" : "unknown";
       this.processLastCheckedAt = new Date().toISOString();
       return this.processState;
@@ -327,7 +334,8 @@ export class ObsWebSocketClient {
       return null;
     }
 
-    if (!isLocalObsHost(this.config.host)) {
+    const currentHost = this.activeHost || this.config.host;
+    if (!isLocalObsHost(currentHost)) {
       if (this.previewProjectorRequested && this.identified) {
         this.previewProjectorOpen = true;
         this.previewProjectorLastCheckedAt = new Date().toISOString();
@@ -403,12 +411,23 @@ export class ObsWebSocketClient {
     }
   }
 
+  private getCandidateHosts(): string[] {
+    const primary = this.config.host.trim();
+    const backup = (this.config.backupHost ?? "").trim();
+    if (backup && backup !== primary) {
+      if (this.activeHost === backup) {
+        return [backup, primary];
+      }
+      return [primary, backup];
+    }
+    return [primary];
+  }
+
   private connect(): Promise<void> {
     if (this.identified && this.socket?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connecting) return this.connecting;
 
     const generation = ++this.connectionGeneration;
-    let socket: WebSocket | null = null;
     let settled = false;
     let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
     let resolveConnection!: () => void;
@@ -443,55 +462,69 @@ export class ObsWebSocketClient {
     };
     void connection.then(clearConnecting, clearConnecting);
 
-    try {
-      socket = new WebSocket(obsWebSocketUrl(this.config.host, this.config.port));
-    } catch (error) {
-      const reason = asError(error);
-      this.lastError = reason.message;
-      rejectOnce(reason);
-      this.scheduleReconnect();
-      return connection;
-    }
+    const candidateHosts = this.getCandidateHosts();
 
-    const activeSocket = socket;
-    const isCurrent = (): boolean =>
-      this.connectionGeneration === generation && this.socket === activeSocket;
+    const tryCandidate = (index: number): void => {
+      if (settled || this.connectionGeneration !== generation || this.stopped) return;
+      const targetHost = candidateHosts[index];
 
-    this.socket = activeSocket;
-    this.clearLiveConnectionState();
+      const onCandidateFailed = (reason: Error): void => {
+        if (settled || this.connectionGeneration !== generation) return;
+        clearHandshakeTimer();
+        this.detachAndCloseSocket(activeSocket);
+        if (this.socket === activeSocket) this.socket = null;
 
-    const fail = (error: unknown): void => {
-      const reason = asError(error);
-      if (!isCurrent()) {
+        const hasNext = index + 1 < candidateHosts.length;
+        if (hasNext) {
+          const nextHost = candidateHosts[index + 1];
+          this.log(
+            "obs",
+            "warning",
+            `Could not connect to OBS at ${targetHost}: ${reason.message}. Trying backup host ${nextHost}...`,
+          );
+          tryCandidate(index + 1);
+          return;
+        }
+
+        this.lastError = reason.message;
+        this.clearLiveConnectionState();
+        this.lastDisconnectedAt = new Date().toISOString();
+        if (this.reconnectAttempt === 0) {
+          this.log("obs", "error", `OBS connection failed: ${reason.message}`);
+        }
         rejectOnce(reason);
+        this.rejectPending(reason);
+        this.scheduleReconnect();
+      };
+
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(obsWebSocketUrl(targetHost, this.config.port));
+      } catch (error) {
+        onCandidateFailed(asError(error));
         return;
       }
-      this.lastError = reason.message;
+
+      const activeSocket = socket;
+      const isCurrent = (): boolean =>
+        this.connectionGeneration === generation && this.socket === activeSocket;
+
+      this.socket = activeSocket;
       this.clearLiveConnectionState();
-      this.lastDisconnectedAt = new Date().toISOString();
-      if (this.reconnectAttempt === 0) {
-        this.log("obs", "error", `OBS connection failed: ${reason.message}`);
-      }
-      rejectOnce(reason);
-      this.rejectPending(reason);
-      this.socket = null;
-      this.detachAndCloseSocket(activeSocket);
-      this.scheduleReconnect();
-    };
 
-    handshakeTimer = setTimeout(
-      () => fail(new Error("OBS WebSocket handshake timed out.")),
-      this.connectionTimeoutMs,
-    );
-    handshakeTimer.unref?.();
+      handshakeTimer = setTimeout(
+        () => onCandidateFailed(new Error(`OBS WebSocket handshake timed out (${targetHost}).`)),
+        this.connectionTimeoutMs,
+      );
+      handshakeTimer.unref?.();
 
-    activeSocket.onmessage = (event) => {
+      activeSocket.onmessage = (event) => {
         if (!isCurrent()) return;
         let message: ObsMessage;
         try {
           message = JSON.parse(String(event.data)) as ObsMessage;
         } catch {
-          fail(new Error("Invalid OBS WebSocket response."));
+          onCandidateFailed(new Error("Invalid OBS WebSocket response."));
           return;
         }
 
@@ -511,7 +544,7 @@ export class ObsWebSocketClient {
           try {
             activeSocket.send(JSON.stringify({ op: 1, d: identify }));
           } catch (error) {
-            fail(error);
+            onCandidateFailed(asError(error));
           }
           return;
         }
@@ -519,10 +552,11 @@ export class ObsWebSocketClient {
         if (message.op === 2) {
           clearHandshakeTimer();
           this.identified = true;
+          this.activeHost = targetHost;
           this.lastError = null;
           this.lastConnectedAt = new Date().toISOString();
           this.reconnectAttempt = 0;
-          this.log("obs", "success", "OBS WebSocket connected.");
+          this.log("obs", "success", `OBS WebSocket connected (${targetHost}).`);
           void this.syncCurrentScene()
             .catch(() => {
               // A scene sync failure must not make the OBS connection unusable.
@@ -559,23 +593,29 @@ export class ObsWebSocketClient {
           if (data.requestStatus?.result === true) pending.resolve(data);
           else pending.reject(new Error(data.requestStatus?.comment || "OBS rejected the request."));
         }
-    };
+      };
 
-    activeSocket.onerror = () => fail(new Error("Could not connect to the OBS WebSocket."));
-    activeSocket.onclose = () => {
+      activeSocket.onerror = () => onCandidateFailed(new Error(`Could not connect to the OBS WebSocket at ${targetHost}.`));
+      activeSocket.onclose = () => {
         if (!isCurrent()) return;
         this.socket = null;
         const wasIdentified = this.identified;
         this.clearLiveConnectionState();
         this.lastDisconnectedAt = new Date().toISOString();
         this.previewProjectorOpening = null;
-        if (wasIdentified && !this.stopped) this.log("obs", "warning", "OBS WebSocket connection closed.");
-        const reason = new Error(this.lastError || "The OBS connection was closed.");
-        rejectOnce(reason);
-        this.rejectPending(reason);
-        this.scheduleReconnect();
+        if (wasIdentified) {
+          if (!this.stopped) this.log("obs", "warning", `OBS WebSocket connection closed (${targetHost}).`);
+          const reason = new Error(this.lastError || "The OBS connection was closed.");
+          rejectOnce(reason);
+          this.rejectPending(reason);
+          this.scheduleReconnect();
+        } else {
+          onCandidateFailed(new Error(`Connection closed before handshake completed (${targetHost}).`));
+        }
+      };
     };
 
+    tryCandidate(0);
     return connection;
   }
 

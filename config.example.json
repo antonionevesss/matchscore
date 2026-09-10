@@ -13,6 +13,7 @@
   "obs": {
     "enabled": false,
     "host": "127.0.0.1",
+    "backupHost": "",
     "port": 4455,
     "password": "",
     "executablePath": "",

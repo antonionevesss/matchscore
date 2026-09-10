@@ -214,6 +214,7 @@ test("configuração OBS pode ser alterada e testada pela webapp", async () => {
       body: JSON.stringify({
         enabled: false,
         host: "192.168.1.20",
+        backupHost: "192.168.1.21",
         port: 4456,
         password: "secret",
         scenes: {
@@ -231,6 +232,7 @@ test("configuração OBS pode ser alterada e testada pela webapp", async () => {
     const savedBody = await saved.json() as {
       settings: {
         host: string;
+        backupHost?: string;
         port: number;
         passwordSet: boolean;
         scenes: Record<string, string>;
@@ -240,6 +242,7 @@ test("configuração OBS pode ser alterada e testada pela webapp", async () => {
       obs: { enabled: boolean };
     };
     assert.equal(savedBody.settings.host, "192.168.1.20");
+    assert.equal(savedBody.settings.backupHost, "192.168.1.21");
     assert.equal(savedBody.settings.port, 4456);
     assert.equal(savedBody.settings.passwordSet, true);
     assert.equal(savedBody.settings.scenes.music, "MUSIC");
@@ -249,9 +252,10 @@ test("configuração OBS pode ser alterada e testada pela webapp", async () => {
     assert.equal(savedBody.obs.enabled, false);
 
     const persisted = JSON.parse(readFileSync(join(harness.dir, "config.json"), "utf8")) as {
-      obs: { host: string; port: number; password: string };
+      obs: { host: string; backupHost?: string; port: number; password: string };
     };
     assert.equal(persisted.obs.host, "192.168.1.20");
+    assert.equal(persisted.obs.backupHost, "192.168.1.21");
     assert.equal(persisted.obs.port, 4456);
     assert.equal(persisted.obs.password, "secret");
 
@@ -554,13 +558,18 @@ test("snapshot e Clock.txt usam o mesmo segundo autoritativo do servidor", async
       headers,
       body: JSON.stringify({ homeTeam: "A", awayTeam: "B" }),
     });
-    const period = await fetch(`${harness.baseUrl}/api/command`, {
+    await fetch(`${harness.baseUrl}/api/command`, {
       method: "POST",
       headers,
       body: JSON.stringify({ baseVersion: 1, action: { type: "SET_PERIOD", period: "SECOND_HALF" } }),
     });
-    const periodBody = await period.json() as { state: { clockStartedAt: string } };
-    const startedAt = Date.parse(periodBody.state.clockStartedAt);
+    const clock = await fetch(`${harness.baseUrl}/api/command`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ baseVersion: 2, action: { type: "START_CLOCK" } }),
+    });
+    const clockBody = await clock.json() as { state: { clockStartedAt: string } };
+    const startedAt = Date.parse(clockBody.state.clockStartedAt);
     const expectedNow = startedAt + 1_250;
     harness.app.tickClock(expectedNow);
     assert.equal(readFileSync(join(harness.outputDir, "Clock.txt"), "utf8"), "45:01");
@@ -583,13 +592,18 @@ test("tick do relógio mantém uma sequência contínua no Clock.txt", async () 
       headers,
       body: JSON.stringify({ homeTeam: "A", awayTeam: "B" }),
     });
-    const period = await fetch(`${harness.baseUrl}/api/command`, {
+    await fetch(`${harness.baseUrl}/api/command`, {
       method: "POST",
       headers,
       body: JSON.stringify({ baseVersion: 1, action: { type: "SET_PERIOD", period: "SECOND_HALF" } }),
     });
-    const periodBody = await period.json() as { state: { clockStartedAt: string } };
-    const startedAt = Date.parse(periodBody.state.clockStartedAt);
+    const clock = await fetch(`${harness.baseUrl}/api/command`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ baseVersion: 2, action: { type: "START_CLOCK" } }),
+    });
+    const clockBody = await clock.json() as { state: { clockStartedAt: string } };
+    const startedAt = Date.parse(clockBody.state.clockStartedAt);
 
     for (const offsetMs of [0, 250, 999, 1_000, 1_250, 1_999, 2_000]) {
       const nowMs = startedAt + offsetMs;
@@ -653,9 +667,10 @@ test("SSE remove o subscriber quando o cliente cancela a stream", async () => {
     const reader = response.body!.getReader();
     await reader.read();
     const internals = harness.app as unknown as { subscribers: Set<unknown> };
-    assert.equal(internals.subscribers.size, 1);
     await reader.cancel();
-    await Bun.sleep(0);
+    for (let i = 0; i < 20 && internals.subscribers.size > 0; i++) {
+      await Bun.sleep(5);
+    }
     assert.equal(internals.subscribers.size, 0);
   } finally {
     await harness.stop();

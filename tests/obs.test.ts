@@ -434,4 +434,51 @@ test("verificação assíncrona do processo não bloqueia e atualiza o estado", 
   assert.equal(checks, 1);
   assert.equal(client.status().processState, "visible");
   assert.ok(client.status().processLastCheckedAt);
+  client.stop();
+});
+
+test("cliente OBS transita para o host de backup quando o primário falha", async () => {
+  const original = globalThis.WebSocket;
+  const attempts: string[] = [];
+
+  class FailoverWebSocket extends FakeWebSocket {
+    constructor(url: string) {
+      attempts.push(url);
+      if (url.includes("192.168.1.100")) {
+        super(url);
+        queueMicrotask(() => {
+          this.readyState = 3;
+          this.onerror?.();
+          this.onclose?.();
+        });
+        return;
+      }
+      super(url);
+    }
+  }
+
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FailoverWebSocket });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "192.168.1.100",
+      backupHost: "192.168.1.101",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    });
+
+    const status = await client.testConnection();
+    assert.equal(status.connected, true);
+    assert.equal(status.activeHost, "192.168.1.101");
+    assert.equal(status.host, "192.168.1.100");
+    assert.equal(status.backupHost, "192.168.1.101");
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts[0].includes("192.168.1.100"));
+    assert.ok(attempts[1].includes("192.168.1.101"));
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
 });

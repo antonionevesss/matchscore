@@ -735,6 +735,9 @@
         "info.type.match": "MATCH",
         "settings.enabled": "Enable OBS integration",
         "settings.host": "WebSocket host",
+        "settings.backupHost": "Backup WebSocket host / IP (optional)",
+        "settings.backupHostPlaceholder": "e.g. 192.168.1.51",
+        "settings.backupHostHint": "Fallback address if the primary host cannot be reached.",
         "settings.port": "WebSocket port",
         "settings.password": "WebSocket password",
         "settings.passwordHint": "Leave empty to keep the current password.",
@@ -924,6 +927,9 @@
         "info.type.match": "JOGO",
         "settings.enabled": "Ativar integração com OBS",
         "settings.host": "Host WebSocket",
+        "settings.backupHost": "Host / IP WebSocket de backup (opcional)",
+        "settings.backupHostPlaceholder": "ex: 192.168.1.51",
+        "settings.backupHostHint": "Endereço alternativo se o host principal não responder.",
         "settings.port": "Porta WebSocket",
         "settings.password": "Password WebSocket",
         "settings.passwordHint": "Deixa vazio para manter a password atual.",
@@ -1922,7 +1928,7 @@
           <section class="status-grid" aria-label="${esc(t("page.status.title"))}">
             ${statusMetricHtml(t("status.health"), healthValue, healthClass, health.version ? `${t("info.version")}: ${health.version}` : t("info.noValue"))}
             ${statusMetricHtml(t("status.output"), health.filesOk === undefined ? t("info.unknown") : filesReady ? t("info.ready") : t("info.degraded"), health.filesOk === undefined ? "" : filesReady ? "is-success" : "is-error", health.lastError || t("info.noValue"))}
-            ${statusMetricHtml(t("status.obs"), obsValue, obsClass, obs.enabled ? `${obs.host || "—"}:${obs.port || "—"}` : t("obs.notConfigured"))}
+            ${statusMetricHtml(t("status.obs"), obsValue, obsClass, obs.enabled ? `${obs.activeHost || obs.host || "—"}:${obs.port || "—"}${obs.connected && obs.activeHost && obs.backupHost && obs.activeHost === obs.backupHost ? " [backup]" : ""}` : t("obs.notConfigured"))}
             ${statusMetricHtml(t("obs.process"), processValue, processClass, obs.processLastCheckedAt ? formatDateTime(obs.processLastCheckedAt) : t("info.neverChecked"))}
             ${statusMetricHtml(t("status.activeScene"), obs.currentSceneName || t("info.noValue"), obs.connected ? "is-success" : "", obs.connected ? t("info.ready") : t("info.offline"))}
             ${statusMetricHtml(t("status.projector"), projectorValue, projectorClass, obs.enabled ? target : t("obs.notConfigured"))}
@@ -2103,6 +2109,7 @@
       return {
         enabled: Boolean(obs.enabled),
         host: obs.host || "127.0.0.1",
+        backupHost: obs.backupHost || "",
         port: Number(obs.port || 4455),
         passwordSet: Boolean(obs.passwordSet),
         executablePath: "",
@@ -2132,6 +2139,7 @@
           <div class="settings-grid">
             <div class="settings-field"><label for="obs-host">${esc(t("settings.host"))}</label><input id="obs-host" value="${esc(settings.host || "")}" required></div>
             <div class="settings-field"><label for="obs-port">${esc(t("settings.port"))}</label><input id="obs-port" type="number" min="1" max="65535" value="${esc(settings.port || 4455)}" required></div>
+            <div class="settings-field settings-field--wide"><label for="obs-backup-host">${esc(t("settings.backupHost"))}</label><input id="obs-backup-host" value="${esc(settings.backupHost || "")}" placeholder="${esc(t("settings.backupHostPlaceholder"))}"><small class="settings-hint">${esc(t("settings.backupHostHint"))}</small></div>
             <div class="settings-field settings-field--wide"><label for="obs-password">${esc(t("settings.password"))}</label><input id="obs-password" type="password" autocomplete="new-password" placeholder="${esc(settings.passwordSet ? "••••••••" : "")}"><small class="settings-hint">${esc(t("settings.passwordHint"))}</small></div>
             <div class="settings-field settings-field--wide"><label for="obs-executable">${esc(t("settings.executablePath"))}</label><input id="obs-executable" value="${esc(settings.executablePath || "")}" placeholder="C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"><small class="settings-hint">${esc(t("settings.executableHint"))}</small></div>
           </div>
@@ -2224,6 +2232,7 @@
       return {
         enabled: $("obs-enabled").checked,
         host: $("obs-host").value.trim(),
+        backupHost: ($("obs-backup-host")?.value ?? "").trim(),
         port: Number($("obs-port").value),
         password: $("obs-password").value,
         executablePath: $("obs-executable").value.trim(),

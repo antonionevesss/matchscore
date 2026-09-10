@@ -21,6 +21,7 @@ export interface AppConfig {
 export interface ObsConfig {
   enabled: boolean;
   host: string;
+  backupHost?: string;
   port: number;
   password: string;
   /** Optional absolute path to OBS; empty means automatic detection. */
@@ -44,6 +45,7 @@ interface ObsPreviewProjectorConfig {
 export const DEFAULT_OBS_CONFIG: ObsConfig = {
   enabled: false,
   host: "127.0.0.1",
+  backupHost: "",
   port: 4455,
   password: "",
   executablePath: "",
@@ -106,9 +108,11 @@ export function normalizeObsConfig(raw: unknown, fallback: ObsConfig = DEFAULT_O
   const source = (raw ?? {}) as Record<string, unknown>;
   const port = Number(source.port ?? fallback.port);
   const scenes = normalizeSceneStrings(source.scenes, fallback.scenes);
+  const backupHost = String(source.backupHost ?? source.backupIp ?? fallback.backupHost ?? "").trim();
   return {
     enabled: source.enabled === undefined ? fallback.enabled : source.enabled === true,
     host: String(source.host ?? fallback.host).trim() || fallback.host,
+    backupHost,
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : fallback.port,
     password: String(source.password ?? fallback.password),
     executablePath: String(source.executablePath ?? fallback.executablePath ?? "").trim(),

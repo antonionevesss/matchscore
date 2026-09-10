@@ -157,7 +157,7 @@ for customised installations.
 | `tokenSecret` | generated automatically | Session-token secret |
 | `tokenTtlMs` | `43200000` | Session lifetime in milliseconds |
 | `obs.enabled` | `false` | Enables OBS integration |
-| `obs.host` / `obs.port` | `127.0.0.1:4455` | OBS WebSocket address |
+| `obs.host` / `obs.backupHost` / `obs.port` | `127.0.0.1` / empty / `4455` | Primary and backup OBS WebSocket addresses and port |
 | `obs.password` | empty | OBS WebSocket password |
 | `obs.executablePath` | empty | Optional absolute path to `obs64.exe`; empty means automatic detection |
 | `obs.scenes` | matchscore, goal, sponsors, music | Map of button keys to OBS scene names; add more keys to create more buttons |

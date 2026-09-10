@@ -24,6 +24,7 @@ test("primeiro arranque grava outputDir relativo 'scoreboard' e resolve junto do
       obs: {
         enabled: boolean;
         host: string;
+        backupHost?: string;
         port: number;
         scenes: { matchscore: string };
         previewProjector: { enabled: boolean; monitorIndex: number; autoOpen: boolean };
@@ -36,6 +37,7 @@ test("primeiro arranque grava outputDir relativo 'scoreboard' e resolve junto do
     assert.equal(existsSync(join(dir, "pin.txt")), false);
     assert.equal(stored.obs.enabled, false);
     assert.equal(stored.obs.host, "127.0.0.1");
+    assert.equal(stored.obs.backupHost, "");
     assert.equal(stored.obs.port, 4455);
     assert.equal(stored.obs.scenes.matchscore, "Match score");
     assert.deepEqual(stored.obs.previewProjector, { enabled: true, monitorIndex: 1, autoOpen: true });
@@ -137,4 +139,17 @@ test("cenas OBS personalizadas são normalizadas e preservam os defaults", () =>
   assert.equal(config.scenes.matchscore, "Match score");
   assert.equal(config.scenes.goal, "Goal alert");
   assert.equal(config.scenes.sponsors, "Sponsors");
+
+  const configWithBackup = normalizeObsConfig({
+    host: "192.168.1.100",
+    backupHost: " 192.168.1.101 ",
+  });
+  assert.equal(configWithBackup.host, "192.168.1.100");
+  assert.equal(configWithBackup.backupHost, "192.168.1.101");
+
+  const configWithBackupIp = normalizeObsConfig({
+    host: "192.168.1.100",
+    backupIp: "192.168.1.102",
+  });
+  assert.equal(configWithBackupIp.backupHost, "192.168.1.102");
 });

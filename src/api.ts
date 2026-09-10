@@ -272,6 +272,7 @@ export class MatchdayServer {
     return {
       enabled: config.enabled,
       host: config.host,
+      backupHost: config.backupHost ?? "",
       port: config.port,
       passwordSet: Boolean(config.password),
       executablePath: config.executablePath ?? "",
@@ -291,6 +292,9 @@ export class MatchdayServer {
     }
     if (source.host !== undefined && (typeof source.host !== "string" || !source.host.trim())) {
       throw new HttpError(400, "OBS host is required.");
+    }
+    if (source.backupHost !== undefined && typeof source.backupHost !== "string") {
+      throw new HttpError(400, "OBS backupHost is invalid.");
     }
     if (source.port !== undefined && (!Number.isInteger(Number(source.port)) || Number(source.port) < 1 || Number(source.port) > 65535)) {
       throw new HttpError(400, "OBS port is invalid.");
@@ -370,6 +374,7 @@ export class MatchdayServer {
     const next = normalizeObsConfig({
       enabled: source.enabled,
       host: source.host,
+      backupHost: source.backupHost,
       port: source.port,
       executablePath: typeof source.executablePath === "string" ? source.executablePath : current.executablePath,
       // Campo vazio mantém a palavra-passe atual; permite editar o resto sem a expor.

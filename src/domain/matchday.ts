@@ -56,7 +56,7 @@ const PERIOD_TRANSITIONS: Record<MatchdayPeriod, PeriodTransition> = {
   PRE_MATCH: { baseSeconds: 0, running: false },
   FIRST_HALF: { baseSeconds: 0, running: false },
   HALF_TIME: { baseSeconds: FIRST_HALF_SECONDS, running: false, repeatBaseSeconds: FIRST_HALF_SECONDS },
-  SECOND_HALF: { baseSeconds: FIRST_HALF_SECONDS, running: true, repeatBaseSeconds: FIRST_HALF_SECONDS },
+  SECOND_HALF: { baseSeconds: FIRST_HALF_SECONDS, running: false, repeatBaseSeconds: FIRST_HALF_SECONDS },
   EXTRA_FIRST_HALF: { baseSeconds: REGULAR_MATCH_SECONDS, running: true, repeatBaseSeconds: REGULAR_MATCH_SECONDS },
   EXTRA_HALF_TIME: { baseSeconds: EXTRA_FIRST_HALF_SECONDS, running: false, repeatBaseSeconds: EXTRA_FIRST_HALF_SECONDS },
   EXTRA_SECOND_HALF: { baseSeconds: EXTRA_FIRST_HALF_SECONDS, running: true, repeatBaseSeconds: EXTRA_FIRST_HALF_SECONDS },

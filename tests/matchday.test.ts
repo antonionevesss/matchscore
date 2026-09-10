@@ -73,6 +73,8 @@ test("períodos seguem o relógio contínuo do jogo (45/90/105/120)", () => {
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "SECOND_HALF" }, start);
   assert.equal(state.period, "SECOND_HALF");
   assert.equal(state.clockBaseSeconds, 45 * 60);
+  assert.equal(state.clockRunning, false);
+  state = applyMatchdayAction(state, { type: "START_CLOCK" }, start);
   assert.equal(state.clockRunning, true);
 
   // Fim do 2.º tempo: fixa em 90:00.
@@ -81,9 +83,11 @@ test("períodos seguem o relógio contínuo do jogo (45/90/105/120)", () => {
   assert.equal(state.clockBaseSeconds, 90 * 60);
   assert.equal(state.clockRunning, false);
 
-  // Voltar à 2.ª parte começa sempre no valor regulamentar.
+  // Voltar à 2.ª parte começa sempre no valor regulamentar parado.
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "SECOND_HALF" }, new Date(Date.parse(start) + 2_000).toISOString());
   assert.equal(state.clockBaseSeconds, 45 * 60);
+  assert.equal(state.clockRunning, false);
+  state = applyMatchdayAction(state, { type: "START_CLOCK" }, new Date(Date.parse(start) + 2_000).toISOString());
   assert.equal(state.clockRunning, true);
 
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "EXTRA_FIRST_HALF" }, new Date(Date.parse(start) + 4_000).toISOString());
@@ -126,6 +130,7 @@ test("o relógio nunca passa do limite do período (proibido pela liga)", () => 
 
   // 2.ª parte: arranca em 45:00 e trava em 90:00.
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "SECOND_HALF" }, start);
+  state = applyMatchdayAction(state, { type: "START_CLOCK" }, start);
   assert.equal(currentClockSeconds(state, Date.parse(start) + 4_000_000), 90 * 60);
 
   // Prolongamento: 1.ª parte trava em 105:00, 2.ª em 120:00.
@@ -135,6 +140,7 @@ test("o relógio nunca passa do limite do período (proibido pela liga)", () => 
   assert.equal(currentClockSeconds(state, Date.parse(start) + 4_000_000), 120 * 60);
   // Fim do 2.º tempo: trava em 90:00 mesmo com muito tempo a decorrer.
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "SECOND_HALF" }, start);
+  state = applyMatchdayAction(state, { type: "START_CLOCK" }, start);
   assert.equal(currentClockSeconds(state, Date.parse(start) + 4_000_000), 90 * 60);
   state = applyMatchdayAction(state, { type: "SET_PERIOD", period: "FULL_TIME" }, new Date(Date.parse(start) + 4_000_000).toISOString());
   assert.equal(state.clockBaseSeconds, 90 * 60);

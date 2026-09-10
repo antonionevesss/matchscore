@@ -2,6 +2,16 @@
 
 All notable changes to Matchday Control are documented here.
 
+## [2.0.3] - 2026-09-10
+
+### Added
+
+- Support for a backup OBS WebSocket host/IP (`obs.backupHost`) with automatic connection failover, candidate retry, and status display in the web panel.
+
+### Changed
+
+- Transitioning to the second half (`SECOND_HALF`) now starts with the timer paused at 45:00, matching the first half behavior so the operator can start the clock on the referee's whistle.
+
 ## [2.0.2] - 2026-09-09
 
 ### Fixed
@@ -102,6 +112,7 @@ All notable changes to Matchday Control are documented here.
 - Improved projector/process detection and reconnection feedback.
 - Added startup diagnostics persistence for failures that occur before the server is ready.
 
+[2.0.3]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.3
 [2.0.2]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.2
 [2.0.1]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.1
 [2.0.0]: https://github.com/antonionevesss/matchscore/releases/tag/v2.0.0
