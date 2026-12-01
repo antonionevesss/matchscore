@@ -385,7 +385,7 @@ function main(): void {
     const now = Date.now();
     const snapshot = app.snapshot(now);
     const isRunning = Boolean(snapshot.state?.clockRunning && snapshot.clockSeconds < snapshot.clockMaxSeconds);
-    if (isRunning || writer.hasPendingRetries) {
+    if (snapshot.state?.clockRunning || writer.hasPendingRetries) {
       app.tickClock(now);
     }
     clockTimer = setTimeout(scheduleClockTick, isRunning ? CLOCK_TICK_MS : CLOCK_IDLE_POLL_MS);
