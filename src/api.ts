@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join, win32 } from "node:path";
 import { createInitialState, currentClockSeconds, MATCHDAY_PERIOD_MAX_SECONDS, normalizeTeamName, type MatchdayState } from "./domain/matchday";
+import { formatPlayClock, isMatchPlaySide, isMatchPlayType, normalizePlayNote, type MatchPlay } from "./domain/plays";
 import { applyCommand, isMatchdayCommandAction, type MatchdayCommandAction } from "./commands";
 import { verifyAccessPasswordAsync, verifyToken, signToken, type TokenVerification } from "./auth";
 import { MatchdayStore, ConflictError } from "./store";
@@ -591,6 +592,61 @@ export class MatchdayServer {
           },
         );
       }
+      if (path === "/api/plays" && request.method === "GET") {
+        this.requireAuth(request, url);
+        return jsonResponse({ plays: this.store.listPlays() });
+      }
+      if (path === "/api/plays" && request.method === "POST") {
+        this.requireAuth(request, url);
+        const body = await jsonObject(request) as { type?: unknown; side?: unknown; note?: unknown };
+        return jsonResponse(this.handleAddPlay(body), 201);
+      }
+      if (path === "/api/plays" && request.method === "DELETE") {
+        this.requireAuth(request, url);
+        this.store.clearPlays();
+        const plays: MatchPlay[] = [];
+        this.broadcastPlays(plays);
+        return jsonResponse({ ok: true, plays });
+      }
+      if (path === "/api/plays/export" && request.method === "GET") {
+        this.requireAuth(request, url);
+        const format = url.searchParams.get("format") === "csv" ? "csv" : "txt";
+        const date = new Date().toISOString().slice(0, 10);
+        const content = this.exportPlays(format);
+        return new Response(content, {
+          status: 200,
+          headers: {
+            ...SECURITY_RESPONSE_HEADERS,
+            "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Disposition": `attachment; filename="matchday-plays-${date}.${format}"`,
+          },
+        });
+      }
+      const playIdMatch = path.match(/^\/api\/plays\/(\d+)$/);
+      if (playIdMatch) {
+        this.requireAuth(request, url);
+        const playId = Number(playIdMatch[1]);
+        if (!Number.isInteger(playId) || playId <= 0) {
+          throw new HttpError(400, "Invalid play id.");
+        }
+        if (request.method === "PATCH") {
+          const body = await jsonObject(request) as { note?: unknown };
+          if (typeof body.note !== "string") throw new HttpError(400, "Invalid note.");
+          const updated = this.store.updatePlayNote(playId, body.note);
+          if (!updated) throw new HttpError(404, "Play not found.");
+          const plays = this.store.listPlays();
+          this.broadcastPlays(plays);
+          return jsonResponse({ play: updated, plays });
+        }
+        if (request.method === "DELETE") {
+          const deleted = this.store.deletePlay(playId);
+          if (!deleted) throw new HttpError(404, "Play not found.");
+          const plays = this.store.listPlays();
+          this.broadcastPlays(plays);
+          return jsonResponse({ ok: true, plays });
+        }
+      }
       if (path === "/api/command" && request.method === "POST") {
         this.requireAuth(request, url);
         const body = await jsonObject(request) as { baseVersion?: unknown; action?: unknown };
@@ -862,7 +918,9 @@ export class MatchdayServer {
           streamController = controller;
           this.subscribers.add(controller);
           controller.enqueue(
-            SSE_ENCODER.encode(`retry: 1000\nevent: state\ndata: ${JSON.stringify(this.snapshot())}\n\n`),
+            SSE_ENCODER.encode(
+              `retry: 1000\nevent: state\ndata: ${JSON.stringify(this.snapshot())}\n\nevent: plays\ndata: ${JSON.stringify({ plays: this.store.listPlays() })}\n\n`,
+            ),
           );
         },
         cancel: () => {
@@ -886,6 +944,89 @@ export class MatchdayServer {
     if (this.subscribers.size === 0) return;
     const payload = SSE_ENCODER.encode(`event: state\ndata: ${JSON.stringify(snapshot)}\n\n`);
     this.sendToSubscribers(payload);
+  }
+
+  private broadcastPlays(plays: MatchPlay[]): void {
+    if (this.subscribers.size === 0) return;
+    const payload = SSE_ENCODER.encode(`event: plays\ndata: ${JSON.stringify({ plays })}\n\n`);
+    this.sendToSubscribers(payload);
+  }
+
+  private handleAddPlay(body: { type?: unknown; side?: unknown; note?: unknown }): {
+    play: MatchPlay;
+    plays: MatchPlay[];
+  } {
+    if (!isMatchPlayType(body.type)) {
+      throw new HttpError(400, "Invalid play type.");
+    }
+    const side = body.side === undefined ? "neutral" : body.side;
+    if (!isMatchPlaySide(side)) {
+      throw new HttpError(400, "Invalid play side.");
+    }
+    const state = this.currentSession.state;
+    if (!state) {
+      throw new HttpError(409, "No active match configured.");
+    }
+    const clockSeconds = currentClockSeconds(state, Date.now());
+    const note = normalizePlayNote(body.note);
+    const play = this.store.addPlay({
+      type: body.type,
+      side,
+      period: state.period,
+      clockSeconds,
+      note,
+    });
+    const teamLabel =
+      side === "home" ? state.homeTeam : side === "away" ? state.awayTeam : "GENERAL";
+    this.addLog({
+      category: "match",
+      level: "info",
+      message: `${formatPlayClock(clockSeconds)} [${state.period}] ${body.type} (${teamLabel})${note ? ` — ${note}` : ""}`,
+    });
+    const plays = this.store.listPlays();
+    this.broadcastPlays(plays);
+    return { play, plays };
+  }
+
+  private exportPlays(format: "txt" | "csv"): string {
+    const plays = [...this.store.listPlays(2000)].reverse();
+    const state = this.currentSession.state;
+    const sideName = (side: MatchPlay["side"]) =>
+      side === "home"
+        ? (state?.homeTeam ?? "HOME")
+        : side === "away"
+          ? (state?.awayTeam ?? "AWAY")
+          : "GENERAL";
+
+    if (format === "csv") {
+      const escapeCsv = (v: string) => `"${v.replaceAll('"', '""')}"`;
+      const header = "time,period,type,team,note,created_at";
+      const lines = plays.map((p) =>
+        [
+          formatPlayClock(p.clockSeconds),
+          p.period,
+          p.type,
+          sideName(p.side),
+          p.note,
+          p.createdAt,
+        ]
+          .map((cell) => escapeCsv(String(cell)))
+          .join(","),
+      );
+      return [header, ...lines].join("\n") + "\n";
+    }
+
+    if (plays.length === 0) return "";
+    return (
+      plays
+        .map(
+          (p) =>
+            `${formatPlayClock(p.clockSeconds)} | ${p.period} | ${p.type} | ${sideName(p.side)}${
+              p.note ? ` | ${p.note}` : ""
+            }`,
+        )
+        .join("\n") + "\n"
+    );
   }
 
   private sendToSubscribers(payload: Uint8Array): void {

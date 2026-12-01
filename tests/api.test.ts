@@ -1038,3 +1038,68 @@ test("SSE limita número máximo de subscritores ativos", async () => {
     await harness.stop();
   }
 });
+
+test("registo de jogadas (/api/plays) cria, edita nota, exporta TXT/CSV e limpa", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const token = await login(harness.baseUrl);
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const setup = await fetch(`${harness.baseUrl}/api/setup`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ homeTeam: "ACADÉMICA", awayTeam: "LOUROSA" }),
+    });
+    assert.equal(setup.status, 200);
+
+    const created = await fetch(`${harness.baseUrl}/api/plays`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ type: "SAVE", side: "home", note: "GR" }),
+    });
+    assert.equal(created.status, 201);
+    const createdBody = (await created.json()) as { play: { id: number; type: string; note: string }; plays: unknown[] };
+    assert.equal(createdBody.play.type, "SAVE");
+    assert.equal(createdBody.play.note, "GR");
+    assert.equal(createdBody.plays.length, 1);
+
+    const patched = await fetch(`${harness.baseUrl}/api/plays/${createdBody.play.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ note: "Grande defesa" }),
+    });
+    assert.equal(patched.status, 200);
+
+    const txtRes = await fetch(`${harness.baseUrl}/api/plays/export?format=txt`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(txtRes.status, 200);
+    const txt = await txtRes.text();
+    assert.match(txt, /SAVE \| ACADÉMICA \| Grande defesa/);
+
+    const csvRes = await fetch(`${harness.baseUrl}/api/plays/export?format=csv`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(csvRes.status, 200);
+    const csv = await csvRes.text();
+    assert.match(csv, /^time,period,type,team,note,created_at/);
+    assert.match(csv, /"SAVE","ACADÉMICA","Grande defesa"/);
+
+    const cleared = await fetch(`${harness.baseUrl}/api/plays`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(cleared.status, 200);
+    const listAfter = (await (
+      await fetch(`${harness.baseUrl}/api/plays`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as { plays: unknown[] };
+    assert.equal(listAfter.plays.length, 0);
+  } finally {
+    await harness.stop();
+  }
+});

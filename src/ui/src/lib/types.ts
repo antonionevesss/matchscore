@@ -1,6 +1,14 @@
 import type { MatchdayAction, MatchdayPeriod, MatchdayState } from "../../../domain/matchday";
+import type { MatchPlay, MatchPlaySide, MatchPlayType } from "../../../domain/plays";
 
-export type { MatchdayAction, MatchdayPeriod, MatchdayState };
+export type {
+  MatchdayAction,
+  MatchdayPeriod,
+  MatchdayState,
+  MatchPlay,
+  MatchPlaySide,
+  MatchPlayType,
+};
 
 export type Language = "en" | "pt-PT";
 export type PageId = "game" | "status" | "settings";

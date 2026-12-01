@@ -192,3 +192,36 @@ test("backup após commit é debounced e flushed de forma síncrona em close()",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("match_plays persiste, atualiza nota, remove e limpa lances", () => {
+  const dir = tempDir();
+  try {
+    const { store } = MatchdayStore.open(join(dir, "matchday.db"));
+    const p1 = store.addPlay({
+      type: "SAVE",
+      side: "home",
+      period: "FIRST_HALF",
+      clockSeconds: 1805,
+      note: "Grande defesa",
+    });
+    const p2 = store.addPlay({
+      type: "SHOT",
+      side: "away",
+      period: "FIRST_HALF",
+      clockSeconds: 1850,
+    });
+    assert.equal(store.listPlays().length, 2);
+    assert.equal(store.listPlays()[0]?.id, p2.id);
+
+    const updated = store.updatePlayNote(p1.id, "Defesa ao ângulo");
+    assert.equal(updated?.note, "Defesa ao ângulo");
+    assert.equal(store.deletePlay(p2.id), true);
+    assert.equal(store.listPlays().length, 1);
+
+    store.clearPlays();
+    assert.equal(store.listPlays().length, 0);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

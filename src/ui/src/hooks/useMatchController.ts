@@ -21,6 +21,9 @@ import type {
   Language,
   LogEntry,
   MatchdayAction,
+  MatchPlay,
+  MatchPlaySide,
+  MatchPlayType,
   NoticeItem,
   NoticeTone,
   ObsRuntimeState,
@@ -61,6 +64,8 @@ export function useMatchController() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logsTotal, setLogsTotal] = useState(0);
   const [logsBusy, setLogsBusy] = useState(false);
+  const [plays, setPlays] = useState<MatchPlay[]>([]);
+  const [playsBusy, setPlaysBusy] = useState(false);
   const [infoBusy, setInfoBusy] = useState(false);
   const [obsSettings, setObsSettings] = useState<ObsSettingsPayload | null>(null);
   const [obsSettingsLoading, setObsSettingsLoading] = useState(false);
@@ -167,6 +172,7 @@ export function useMatchController() {
       setHealth(null);
       setLogs([]);
       setLogsTotal(0);
+      setPlays([]);
       setObsSettings(null);
       safeStorageRemove(TOKEN_STORAGE_KEY);
       if (sourceRef.current) {
@@ -390,6 +396,16 @@ export function useMatchController() {
         // ignore
       }
     });
+
+    source.addEventListener("plays", (event) => {
+      lastSseAtRef.current = Date.now();
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as { plays?: MatchPlay[] };
+        if (Array.isArray(payload.plays)) setPlays(payload.plays);
+      } catch {
+        // ignore
+      }
+    });
   }, [acceptSnapshot, markServerOnline, refreshState]);
 
   const drainCommands = useCallback(async () => {
@@ -492,9 +508,14 @@ export function useMatchController() {
     connectStream();
     void refreshHealth();
     void requestWakeLock();
+    void apiJson<{ plays?: MatchPlay[] }>("/api/plays", {}, apiCallbacks())
+      .then((p) => {
+        if (Array.isArray(p.plays)) setPlays(p.plays);
+      })
+      .catch(() => {});
     if (pageRef.current === "status") void refreshLogs();
     if (pageRef.current === "settings") void loadObsSettings();
-  }, [connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, requestWakeLock]);
+  }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, requestWakeLock]);
 
   const login = useCallback(
     async (pin: string) => {
@@ -912,6 +933,112 @@ export function useMatchController() {
     }
   }, [apiCallbacks, obsTesting, refreshHealth, setNotice, t, updateObsState]);
 
+  const addPlay = useCallback(
+    async (type: MatchPlayType, side: MatchPlaySide, note: string) => {
+      if (!tokenRef.current) return;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // ignore
+        }
+      }
+      setPlaysBusy(true);
+      try {
+        const payload = await apiJson<{ plays?: MatchPlay[] }>(
+          "/api/plays",
+          { method: "POST", body: JSON.stringify({ type, side, note }) },
+          apiCallbacks(),
+        );
+        if (Array.isArray(payload.plays)) setPlays(payload.plays);
+      } catch (error) {
+        const err = error as ErrorWithCode;
+        if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+      } finally {
+        setPlaysBusy(false);
+      }
+    },
+    [apiCallbacks, setNotice],
+  );
+
+  const updatePlayNote = useCallback(
+    async (id: number, note: string) => {
+      if (!tokenRef.current) return;
+      setPlaysBusy(true);
+      try {
+        const payload = await apiJson<{ plays?: MatchPlay[] }>(
+          `/api/plays/${id}`,
+          { method: "PATCH", body: JSON.stringify({ note }) },
+          apiCallbacks(),
+        );
+        if (Array.isArray(payload.plays)) setPlays(payload.plays);
+      } catch (error) {
+        const err = error as ErrorWithCode;
+        if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+      } finally {
+        setPlaysBusy(false);
+      }
+    },
+    [apiCallbacks, setNotice],
+  );
+
+  const deletePlay = useCallback(
+    async (id: number) => {
+      if (!tokenRef.current) return;
+      setPlaysBusy(true);
+      try {
+        const payload = await apiJson<{ plays?: MatchPlay[] }>(
+          `/api/plays/${id}`,
+          { method: "DELETE" },
+          apiCallbacks(),
+        );
+        if (Array.isArray(payload.plays)) setPlays(payload.plays);
+      } catch (error) {
+        const err = error as ErrorWithCode;
+        if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+      } finally {
+        setPlaysBusy(false);
+      }
+    },
+    [apiCallbacks, setNotice],
+  );
+
+  const clearPlays = useCallback(async () => {
+    if (!tokenRef.current) return;
+    setPlaysBusy(true);
+    try {
+      await apiJson("/api/plays", { method: "DELETE" }, apiCallbacks());
+      setPlays([]);
+    } catch (error) {
+      const err = error as ErrorWithCode;
+      if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+    } finally {
+      setPlaysBusy(false);
+    }
+  }, [apiCallbacks, setNotice]);
+
+  const exportPlays = useCallback(
+    async (format: "txt" | "csv") => {
+      if (!tokenRef.current) return;
+      try {
+        const res = await rawApiFetch(`/api/plays/export?format=${format}`, {}, apiCallbacks());
+        if (!res.ok) throw new Error(t("api.generic"));
+        const blob = await res.blob();
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `matchday-plays.${format}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+      } catch (error) {
+        const err = error as ErrorWithCode;
+        if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+      }
+    },
+    [apiCallbacks, setNotice, t],
+  );
+
   return {
     language,
     token,
@@ -931,6 +1058,8 @@ export function useMatchController() {
     logs,
     logsTotal,
     logsBusy,
+    plays,
+    playsBusy,
     infoBusy,
     obsSettings,
     obsSettingsLoading,
@@ -958,5 +1087,10 @@ export function useMatchController() {
     exportLogs,
     saveObsSettings,
     testObsConnection,
+    addPlay,
+    updatePlayNote,
+    deletePlay,
+    clearPlays,
+    exportPlays,
   };
 }

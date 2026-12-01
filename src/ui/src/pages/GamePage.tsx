@@ -1,6 +1,7 @@
 import { Minus, Plus } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { ObsScenesGrid } from "../components/ObsControls";
+import { PlayLogger } from "../components/PlayLogger";
 import {
   CLOCK_PLAYING_PERIODS,
   EXTRA_PERIODS,
@@ -14,6 +15,9 @@ import type {
   Language,
   MatchdayAction,
   MatchdayPeriod,
+  MatchPlay,
+  MatchPlaySide,
+  MatchPlayType,
   ObsRuntimeState,
   SnapshotPayload,
 } from "../lib/types";
@@ -28,12 +32,20 @@ interface GamePageProps {
   obs: ObsRuntimeState | null;
   obsBusy: boolean;
   pendingScene: string | null;
+  plays: MatchPlay[];
+  playsBusy: boolean;
   language: Language;
   t: (key: string, values?: Record<string, string | number>) => string;
   periodLabel: (period: MatchdayPeriod | string) => string;
   onSendAction: (action: MatchdayAction) => void;
   onSetupMatch: (homeTeam: string, awayTeam: string) => Promise<void>;
   onSwitchObsScene: (sceneKey: string) => void;
+  onAddPlay: (type: MatchPlayType, side: MatchPlaySide, note: string) => Promise<void>;
+  onUpdatePlayNote: (id: number, note: string) => Promise<void>;
+  onDeletePlay: (id: number) => Promise<void>;
+  onClearPlays: () => Promise<void>;
+  onExportPlays: (format: "txt" | "csv") => Promise<void>;
+  onCopiedPlays: () => void;
   onValidationError: (message: string) => void;
 }
 
@@ -47,12 +59,20 @@ export function GamePage({
   obs,
   obsBusy,
   pendingScene,
+  plays,
+  playsBusy,
   language,
   t,
   periodLabel,
   onSendAction,
   onSetupMatch,
   onSwitchObsScene,
+  onAddPlay,
+  onUpdatePlayNote,
+  onDeletePlay,
+  onClearPlays,
+  onExportPlays,
+  onCopiedPlays,
   onValidationError,
 }: GamePageProps) {
   const state = snapshot?.state ?? null;
@@ -61,6 +81,7 @@ export function GamePage({
   const [teamDraft, setTeamDraft] = useState<{ home: string; away: string } | null>(null);
   const [clockStep, setClockStep] = useState(1);
   const [overtimeManual, setOvertimeManual] = useState(false);
+  const [lowerTab, setLowerTab] = useState<"clock" | "plays">("clock");
 
   const [displayClock, setDisplayClock] = useState(() =>
     computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs),
@@ -431,39 +452,67 @@ export function GamePage({
         </section>
       </div>
 
-      {/* Periods + Match Actions */}
-      <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-        <section className="editorial-card p-4">
-          <div className={`grid gap-4 ${overtimeVisible ? "md:grid-cols-2" : ""}`}>
-            <div>
-              <h4 className="font-editorial mb-2.5 text-[11px] font-bold tracking-[0.14em] text-[var(--dim)]">
-                {t("period.regular")}
-              </h4>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {REGULAR_PERIODS.map((period) => (
-                  <button
-                    key={period}
-                    type="button"
-                    onClick={() => requestPeriodChange(period)}
-                    className={`min-h-12 rounded-xl border px-2 text-xs font-bold transition ${
-                      state.period === period
-                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
-                        : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-white"
-                    }`}
-                  >
-                    {periodLabel(period)}
-                  </button>
-                ))}
-              </div>
-            </div>
+      {/* Lower Section Tab Switcher */}
+      <div className="flex justify-center sm:justify-start">
+        <div
+          role="tablist"
+          className="inline-grid grid-cols-2 gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={lowerTab === "clock"}
+            onClick={() => setLowerTab("clock")}
+            className={`min-h-9 rounded-full px-4 text-xs font-bold transition ${
+              lowerTab === "clock"
+                ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                : "text-[var(--dim)] hover:text-white"
+            }`}
+          >
+            {t("game.tab.clock")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={lowerTab === "plays"}
+            onClick={() => setLowerTab("plays")}
+            className={`min-h-9 rounded-full px-4 text-xs font-bold transition ${
+              lowerTab === "plays"
+                ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                : "text-[var(--dim)] hover:text-white"
+            }`}
+          >
+            {t("game.tab.plays")}
+            {plays.length > 0 ? ` (${plays.length})` : ""}
+          </button>
+        </div>
+      </div>
 
-            {overtimeVisible ? (
-              <div className="border-t border-[var(--border)] pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4">
+      {lowerTab === "plays" ? (
+        <PlayLogger
+          plays={plays}
+          homeTeam={state.homeTeam}
+          awayTeam={state.awayTeam}
+          busy={playsBusy}
+          t={t}
+          periodLabel={periodLabel}
+          onAddPlay={onAddPlay}
+          onUpdatePlayNote={onUpdatePlayNote}
+          onDeletePlay={onDeletePlay}
+          onClearPlays={onClearPlays}
+          onExportPlays={onExportPlays}
+          onCopied={onCopiedPlays}
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+          <section className="editorial-card p-4">
+            <div className={`grid gap-4 ${overtimeVisible ? "md:grid-cols-2" : ""}`}>
+              <div>
                 <h4 className="font-editorial mb-2.5 text-[11px] font-bold tracking-[0.14em] text-[var(--dim)]">
-                  {t("period.overtime")}
+                  {t("period.regular")}
                 </h4>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {EXTRA_PERIODS.map((period) => (
+                  {REGULAR_PERIODS.map((period) => (
                     <button
                       key={period}
                       type="button"
@@ -479,39 +528,63 @@ export function GamePage({
                   ))}
                 </div>
               </div>
-            ) : null}
-          </div>
-        </section>
 
-        <section className="editorial-card grid grid-cols-1 items-center gap-2.5 p-4 sm:grid-cols-2">
-          <button
-            id="toggle-overtime"
-            type="button"
-            disabled={overtimeActive}
-            onClick={() => setOvertimeManual((v) => !v)}
-            className={`min-h-12 rounded-xl border px-4 text-xs font-bold transition disabled:opacity-50 ${
-              overtimeVisible
-                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
-                : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:bg-[var(--surface-3)]"
-            }`}
-          >
-            {overtimeVisible
-              ? overtimeActive
-                ? t("period.overtimeActive")
-                : t("period.hideOvertime")
-              : t("period.enableOvertime")}
-          </button>
+              {overtimeVisible ? (
+                <div className="border-t border-[var(--border)] pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4">
+                  <h4 className="font-editorial mb-2.5 text-[11px] font-bold tracking-[0.14em] text-[var(--dim)]">
+                    {t("period.overtime")}
+                  </h4>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {EXTRA_PERIODS.map((period) => (
+                      <button
+                        key={period}
+                        type="button"
+                        onClick={() => requestPeriodChange(period)}
+                        className={`min-h-12 rounded-xl border px-2 text-xs font-bold transition ${
+                          state.period === period
+                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
+                            : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-white"
+                        }`}
+                      >
+                        {periodLabel(period)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
 
-          <button
-            id="reset"
-            type="button"
-            onClick={() => resetDialogRef.current?.showModal()}
-            className="inline-flex min-h-12 items-center justify-center rounded-xl bg-[var(--danger)] px-4 text-xs font-bold text-white transition hover:brightness-110"
-          >
-            {t("action.reset")}
-          </button>
-        </section>
-      </div>
+          <section className="editorial-card grid grid-cols-1 items-center gap-2.5 p-4 sm:grid-cols-2">
+            <button
+              id="toggle-overtime"
+              type="button"
+              disabled={overtimeActive}
+              onClick={() => setOvertimeManual((v) => !v)}
+              className={`min-h-12 rounded-xl border px-4 text-xs font-bold transition disabled:opacity-50 ${
+                overtimeVisible
+                  ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
+                  : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:bg-[var(--surface-3)]"
+              }`}
+            >
+              {overtimeVisible
+                ? overtimeActive
+                  ? t("period.overtimeActive")
+                  : t("period.hideOvertime")
+                : t("period.enableOvertime")}
+            </button>
+
+            <button
+              id="reset"
+              type="button"
+              onClick={() => resetDialogRef.current?.showModal()}
+              className="inline-flex min-h-12 items-center justify-center rounded-xl bg-[var(--danger)] px-4 text-xs font-bold text-white transition hover:brightness-110"
+            >
+              {t("action.reset")}
+            </button>
+          </section>
+        </div>
+      )}
 
       {/* Quick OBS Card */}
       <section className="editorial-card p-4">

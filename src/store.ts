@@ -2,6 +2,15 @@ import { Database } from "bun:sqlite";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { isMatchdayState, type MatchdayState } from "./domain/matchday";
+import {
+  isMatchPlayPeriod,
+  isMatchPlaySide,
+  isMatchPlayType,
+  normalizePlayNote,
+  type MatchPlay,
+  type MatchPlaySide,
+  type MatchPlayType,
+} from "./domain/plays";
 
 interface PersistedSession {
   state: MatchdayState | null;
@@ -105,6 +114,89 @@ export class MatchdayStore {
     this.scheduleBackup();
   }
 
+  listPlays(limit = 500): MatchPlay[] {
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
+    const rows = this.db
+      .query(
+        `SELECT id, type, side, period, clock_seconds, note, created_at
+         FROM match_plays
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(safeLimit) as StoredPlayRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      type: isMatchPlayType(row.type) ? row.type : "NOTE",
+      side: isMatchPlaySide(row.side) ? row.side : "neutral",
+      period: isMatchPlayPeriod(row.period) ? row.period : "PRE_MATCH",
+      clockSeconds: Math.max(0, Math.floor(row.clock_seconds)),
+      note: row.note ?? "",
+      createdAt: row.created_at,
+    }));
+  }
+
+  addPlay(input: {
+    type: MatchPlayType;
+    side: MatchPlaySide;
+    period: MatchdayState["period"];
+    clockSeconds: number;
+    note?: string;
+  }): MatchPlay {
+    const createdAt = new Date().toISOString();
+    const note = normalizePlayNote(input.note);
+    const clockSeconds = Math.max(0, Math.floor(input.clockSeconds));
+    const info = this.db
+      .query(
+        `INSERT INTO match_plays (type, side, period, clock_seconds, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.type, input.side, input.period, clockSeconds, note, createdAt);
+    this.scheduleBackup();
+    return {
+      id: Number(info.lastInsertRowid),
+      type: input.type,
+      side: input.side,
+      period: input.period,
+      clockSeconds,
+      note,
+      createdAt,
+    };
+  }
+
+  updatePlayNote(id: number, note: string): MatchPlay | null {
+    const normalized = normalizePlayNote(note);
+    const result = this.db
+      .query("UPDATE match_plays SET note = ? WHERE id = ?")
+      .run(normalized, id);
+    if (result.changes === 0) return null;
+    this.scheduleBackup();
+    const row = this.db
+      .query("SELECT id, type, side, period, clock_seconds, note, created_at FROM match_plays WHERE id = ?")
+      .get(id) as StoredPlayRow | null;
+    if (!row) return null;
+    return {
+      id: row.id,
+      type: isMatchPlayType(row.type) ? row.type : "NOTE",
+      side: isMatchPlaySide(row.side) ? row.side : "neutral",
+      period: isMatchPlayPeriod(row.period) ? row.period : "PRE_MATCH",
+      clockSeconds: Math.max(0, Math.floor(row.clock_seconds)),
+      note: row.note ?? "",
+      createdAt: row.created_at,
+    };
+  }
+
+  deletePlay(id: number): boolean {
+    const result = this.db.query("DELETE FROM match_plays WHERE id = ?").run(id);
+    if (result.changes === 0) return false;
+    this.scheduleBackup();
+    return true;
+  }
+
+  clearPlays(): void {
+    this.db.query("DELETE FROM match_plays").run();
+    this.scheduleBackup();
+  }
+
   /** Agenda uma rotação de backup debounced para não bloquear o event loop a cada commit. */
   private scheduleBackup(): void {
     if (this.closed) return;
@@ -199,6 +291,16 @@ interface StoredSessionRow {
   version: number;
 }
 
+interface StoredPlayRow {
+  id: number;
+  type: string;
+  side: string;
+  period: string;
+  clock_seconds: number;
+  note: string;
+  created_at: string;
+}
+
 function parsePersistedSession(row: Pick<StoredSessionRow, "state_json" | "history_json"> & Partial<Pick<StoredSessionRow, "version">>): PersistedSession | null {
   try {
     const state = JSON.parse(row.state_json) as unknown;
@@ -240,6 +342,15 @@ function migrate(db: Database): void {
       history_json TEXT NOT NULL DEFAULT '[]',
       version     INTEGER NOT NULL,
       updated_at  TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS match_plays (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      type          TEXT NOT NULL,
+      side          TEXT NOT NULL,
+      period        TEXT NOT NULL,
+      clock_seconds INTEGER NOT NULL,
+      note          TEXT NOT NULL DEFAULT '',
+      created_at    TEXT NOT NULL
     );
   `);
 }

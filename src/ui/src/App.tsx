@@ -62,12 +62,20 @@ export function App() {
               obs={c.obs}
               obsBusy={c.obsBusy}
               pendingScene={c.pendingScene}
+              plays={c.plays}
+              playsBusy={c.playsBusy}
               language={c.language}
               t={c.t}
               periodLabel={c.periodLabel}
               onSendAction={c.sendAction}
               onSetupMatch={c.setupMatch}
               onSwitchObsScene={c.switchObsScene}
+              onAddPlay={c.addPlay}
+              onUpdatePlayNote={c.updatePlayNote}
+              onDeletePlay={c.deletePlay}
+              onClearPlays={c.clearPlays}
+              onExportPlays={c.exportPlays}
+              onCopiedPlays={() => c.setNotice("success", c.t("plays.copied"))}
               onValidationError={(msg) => c.setNotice("error", msg)}
             />
           ) : c.page === "status" ? (
