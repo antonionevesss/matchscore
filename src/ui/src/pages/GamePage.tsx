@@ -483,13 +483,13 @@ export function GamePage({
           </div>
         </section>
 
-        <section className="editorial-card grid grid-cols-1 gap-2.5 p-4 sm:grid-cols-2 lg:grid-cols-1">
+        <section className="editorial-card grid grid-cols-1 items-center gap-2.5 p-4 sm:grid-cols-2">
           <button
             id="toggle-overtime"
             type="button"
             disabled={overtimeActive}
             onClick={() => setOvertimeManual((v) => !v)}
-            className={`min-h-11 rounded-xl border px-4 text-xs font-bold transition disabled:opacity-50 ${
+            className={`min-h-12 rounded-xl border px-4 text-xs font-bold transition disabled:opacity-50 ${
               overtimeVisible
                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
                 : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:bg-[var(--surface-3)]"
@@ -503,20 +503,10 @@ export function GamePage({
           </button>
 
           <button
-            id="undo-last"
-            type="button"
-            disabled={busy}
-            onClick={() => onSendAction({ type: "UNDO" } as unknown as MatchdayAction)}
-            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
-          >
-            {t("action.undo")}
-          </button>
-
-          <button
             id="reset"
             type="button"
             onClick={() => resetDialogRef.current?.showModal()}
-            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[var(--danger)] px-4 text-xs font-bold text-white transition hover:brightness-110 sm:col-span-2 lg:col-span-1"
+            className="inline-flex min-h-12 items-center justify-center rounded-xl bg-[var(--danger)] px-4 text-xs font-bold text-white transition hover:brightness-110"
           >
             {t("action.reset")}
           </button>
