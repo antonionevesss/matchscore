@@ -152,7 +152,26 @@ test("probe cria e remove o ficheiro de teste", () => {
   try {
     const writer = new TxtWriter(dir);
     writer.probe();
+    assert.equal(writer.lastError, null);
     assert.throws(() => readFileSync(join(dir, ".matchday-write-test"), "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("probe regista lastError quando a pasta não é escrevível e limpa ao recuperar", () => {
+  const dir = tempDir();
+  try {
+    const blocked = join(dir, "blocked");
+    writeFileSync(blocked, "x");
+    const writer = new TxtWriter(blocked);
+    assert.throws(() => writer.probe());
+    assert.ok(writer.lastError);
+
+    rmSync(blocked, { force: true });
+    mkdirSync(blocked);
+    writer.probe();
+    assert.equal(writer.lastError, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

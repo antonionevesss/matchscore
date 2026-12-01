@@ -178,10 +178,17 @@ test("o relógio pode ser corrigido dentro do limite", () => {
   let clockState = createInitialState("A", "B", runningAt);
   clockState = applyMatchdayAction(clockState, { type: "SET_PERIOD", period: "FIRST_HALF" }, runningAt);
   clockState = applyMatchdayAction(clockState, { type: "START_CLOCK" }, runningAt);
-  clockState = applyMatchdayAction(clockState, { type: "SET_CLOCK", seconds: 2_700 }, new Date(Date.parse(runningAt) + 30_000).toISOString());
-  assert.equal(clockState.clockBaseSeconds, 2_700);
+  clockState = applyMatchdayAction(clockState, { type: "SET_CLOCK", seconds: 1_200 }, new Date(Date.parse(runningAt) + 30_000).toISOString());
+  assert.equal(clockState.clockBaseSeconds, 1_200);
   assert.equal(clockState.clockRunning, true);
-  assert.equal(currentClockSeconds(clockState, Date.parse(runningAt) + 30_500), 2_700);
+  assert.equal(currentClockSeconds(clockState, Date.parse(runningAt) + 31_000), 1_201);
+
+  // Definir no limite máximo pára o relógio (consistente com ADJUST_CLOCK).
+  clockState = applyMatchdayAction(clockState, { type: "SET_CLOCK", seconds: 2_700 }, new Date(Date.parse(runningAt) + 40_000).toISOString());
+  assert.equal(clockState.clockBaseSeconds, 2_700);
+  assert.equal(clockState.clockRunning, false);
+  assert.equal(clockState.clockStartedAt, null);
+  assert.equal(currentClockSeconds(clockState, Date.parse(runningAt) + 50_000), 2_700);
 });
 
 test("o relógio pode avançar ou recuar segundos sem ultrapassar o período", () => {

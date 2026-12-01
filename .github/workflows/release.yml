@@ -94,7 +94,13 @@ jobs:
             throw "Could not create $archiveName."
           }
 
+          $checksumName = "$archiveName.sha256"
+          $checksumPath = Join-Path $env:GITHUB_WORKSPACE $checksumName
+          $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$archiveHash  $archiveName" | Set-Content -LiteralPath $checksumPath -Encoding utf8
+
           "ARCHIVE_NAME=$archiveName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CHECKSUM_NAME=$checksumName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-ChildItem -LiteralPath $packageRoot -Recurse | Select-Object FullName, Length
 
       - name: Publish GitHub Release
@@ -113,7 +119,7 @@ jobs:
           $notesPath = Join-Path $env:GITHUB_WORKSPACE 'release-notes.md'
           Set-Content -LiteralPath $notesPath -Value $releaseNotes -Encoding utf8
 
-          gh release create $env:GITHUB_REF_NAME $env:ARCHIVE_NAME `
+          gh release create $env:GITHUB_REF_NAME $env:ARCHIVE_NAME $env:CHECKSUM_NAME `
             --verify-tag `
             --title "Matchday Control $env:GITHUB_REF_NAME" `
             --notes-file $notesPath

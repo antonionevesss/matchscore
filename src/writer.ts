@@ -37,6 +37,13 @@ export interface TxtWriterOptions {
 
 const DEFAULT_FAILURE_RETRY_MS = 1_000;
 const MAX_EXPECTED_OUTPUT_BYTES = 64 * 1024;
+const TXT_FILE_KEYS: readonly (keyof TxtFileNames)[] = [
+  "homeName",
+  "homeScore",
+  "awayName",
+  "awayScore",
+  "clock",
+];
 
 /**
  * Grava os 5 ficheiros `.txt` do marcador:
@@ -52,6 +59,8 @@ export class TxtWriter {
   private readonly now: () => number;
   private lastErrorValue: string | null = null;
   private lastWriteAtValue: number | null = null;
+  private lastStateRef: MatchdayState | null = null;
+  private lastClockSeconds = -1;
 
   constructor(
     outputDir: string,
@@ -72,8 +81,18 @@ export class TxtWriter {
   /** Verifica (e cria) a pasta de saída. Lança se não for escrevível. */
   probe(): void {
     const probePath = join(this.outputDir, ".matchday-write-test");
-    writeFileSync(probePath, "ok", { encoding: "utf8", flag: "w" });
-    unlinkSync(probePath);
+    try {
+      writeFileSync(probePath, "ok", { encoding: "utf8", flag: "w" });
+      unlinkSync(probePath);
+      this.lastErrorValue = null;
+    } catch (error) {
+      this.lastErrorValue = `Pasta de saída indisponível (${this.outputDir}): ${error instanceof Error ? error.message : String(error)}`;
+      throw error;
+    }
+  }
+
+  get hasPendingRetries(): boolean {
+    return this.failed.size > 0;
   }
 
   get lastError(): string | null {
@@ -91,18 +110,24 @@ export class TxtWriter {
 
   /** Reescreve os ficheiros cujo valor mudou; force=true reescreve todos. */
   writeState(state: MatchdayState, nowMs = Date.now(), force = false): boolean {
+    const clockSeconds = currentClockSeconds(state, nowMs);
+    if (!force && this.failed.size === 0 && this.lastStateRef === state && this.lastClockSeconds === clockSeconds) {
+      return true;
+    }
     const values: Record<keyof TxtFileNames, string> = {
       homeName: state.homeTeam,
       homeScore: String(state.homeScore),
       awayName: state.awayTeam,
       awayScore: String(state.awayScore),
-      clock: formatMatchdayClock(currentClockSeconds(state, nowMs)),
+      clock: formatMatchdayClock(clockSeconds),
     };
     let ok = true;
-    const attemptAt = this.now();
-    for (const key of Object.keys(values) as Array<keyof TxtFileNames>) {
-      if (!force && !this.failed.has(key) && this.last.get(key) === values[key]) continue;
-      if (!force && this.failed.has(key) && attemptAt < (this.retryAfter.get(key) ?? 0)) {
+    let attemptAt: number | null = null;
+    for (const key of TXT_FILE_KEYS) {
+      const isFailed = this.failed.has(key);
+      if (!force && !isFailed && this.last.get(key) === values[key]) continue;
+      if (attemptAt === null) attemptAt = this.now();
+      if (!force && isFailed && attemptAt < (this.retryAfter.get(key) ?? 0)) {
         ok = false;
         continue;
       }
@@ -117,7 +142,14 @@ export class TxtWriter {
       }
     }
     if (this.failed.size > 0) ok = false;
-    if (ok) this.lastErrorValue = null;
+    if (ok) {
+      this.lastErrorValue = null;
+      this.lastStateRef = state;
+      this.lastClockSeconds = clockSeconds;
+    } else {
+      this.lastStateRef = null;
+      this.lastClockSeconds = -1;
+    }
     return ok;
   }
 

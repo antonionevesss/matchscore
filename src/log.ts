@@ -5,6 +5,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -63,12 +64,23 @@ function validEntry(value: unknown): value is LogEntry {
 export class PersistentLogStore {
   private readonly entries: LogEntry[];
   private nextId = 1;
+  private fileBytes = 0;
 
   constructor(
     private readonly filePath: string,
     private readonly maxEntries = DEFAULT_MAX_ENTRIES,
   ) {
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true });
+    } catch {
+      // Event persistence is best effort; the in-memory panel must continue.
+    }
     this.entries = this.load();
+    try {
+      this.fileBytes = existsSync(this.filePath) ? statSync(this.filePath).size : 0;
+    } catch {
+      this.fileBytes = 0;
+    }
     const lastId = this.entries.reduce((highest, entry) => Math.max(highest, entry.id), 0);
     this.nextId = lastId + 1;
   }
@@ -83,20 +95,28 @@ export class PersistentLogStore {
   }
 
   list(query: LogQuery = {}): LogList {
-    const search = query.query?.trim().toLocaleLowerCase();
-    const filtered = this.entries.filter((entry) => {
-      if (query.category && entry.category !== query.category) return false;
-      if (query.level && entry.level !== query.level) return false;
-      if (search && !`${entry.category} ${entry.level} ${entry.message}`.toLocaleLowerCase().includes(search)) return false;
-      return true;
-    });
+    const search = query.query?.trim().toLowerCase();
     const limit = Number.isInteger(query.limit) && (query.limit ?? 0) > 0
       ? Math.min(query.limit!, this.maxEntries)
       : 100;
-    return {
-      total: filtered.length,
-      logs: filtered.slice(-limit).reverse(),
-    };
+    const logs: LogEntry[] = [];
+    let total = 0;
+    for (let i = this.entries.length - 1; i >= 0; i -= 1) {
+      const entry = this.entries[i]!;
+      if (query.category && entry.category !== query.category) continue;
+      if (query.level && entry.level !== query.level) continue;
+      if (search) {
+        const matched = !search.includes(" ")
+          ? entry.message.toLowerCase().includes(search) ||
+            entry.category.toLowerCase().includes(search) ||
+            entry.level.toLowerCase().includes(search)
+          : `${entry.category} ${entry.level} ${entry.message}`.toLowerCase().includes(search);
+        if (!matched) continue;
+      }
+      total += 1;
+      if (logs.length < limit) logs.push(entry);
+    }
+    return { total, logs };
   }
 
   exportText(query: Omit<LogQuery, "limit"> = {}): string {
@@ -135,16 +155,38 @@ export class PersistentLogStore {
   }
 
   private persist(entry: LogEntry): void {
+    const tempPath = `${this.filePath}.${process.pid}.tmp`;
+    let createdTemp = false;
     try {
-      mkdirSync(dirname(this.filePath), { recursive: true });
-      if (existsSync(this.filePath) && statSync(this.filePath).size >= MAX_FILE_BYTES) {
-        const tempPath = `${this.filePath}.${process.pid}.tmp`;
-        writeFileSync(tempPath, this.entries.map((item) => JSON.stringify(item)).join("\n") + "\n", "utf8");
+      if (this.fileBytes >= MAX_FILE_BYTES) {
+        const content = this.entries.map((item) => JSON.stringify(item)).join("\n") + "\n";
+        writeFileSync(tempPath, content, "utf8");
+        createdTemp = true;
         renameSync(tempPath, this.filePath);
+        createdTemp = false;
+        this.fileBytes = Buffer.byteLength(content, "utf8");
         return;
       }
-      appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
+      const line = `${JSON.stringify(entry)}\n`;
+      try {
+        appendFileSync(this.filePath, line, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          mkdirSync(dirname(this.filePath), { recursive: true });
+          appendFileSync(this.filePath, line, "utf8");
+        } else {
+          throw error;
+        }
+      }
+      this.fileBytes += Buffer.byteLength(line, "utf8");
     } catch {
+      if (createdTemp) {
+        try {
+          unlinkSync(tempPath);
+        } catch {
+          // Best-effort cleanup of orphaned temp file.
+        }
+      }
       // Event persistence is best effort; the in-memory panel must continue.
     }
   }

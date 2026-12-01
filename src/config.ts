@@ -133,6 +133,25 @@ interface LoadConfigOptions {
 const DEFAULT_PORT = 8080;
 const DEFAULT_BIND = "0.0.0.0";
 const DEFAULT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const MIN_TOKEN_TTL_MS = 60_000;
+
+function normalizeTxtFileName(raw: unknown, fallback: string, fieldName: string): string {
+  if (raw === undefined || raw === null) return fallback;
+  const name = String(raw).trim();
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes("..") ||
+    name.includes(":") ||
+    name.includes("\0")
+  ) {
+    throw new Error(`Invalid filename for files.${fieldName}: must be a plain filename without path separators.`);
+  }
+  return name;
+}
 /**
  * Pasta de saída por omissão. No pacote, o config vive em `data/` e aponta
  * para `../scoreboard`, mantendo os 5 ficheiros `.txt` fora dos dados internos.
@@ -156,16 +175,20 @@ function normalize(raw: unknown, configPath: string): AppConfig {
   const files = (r.files ?? {}) as Record<string, unknown>;
   const outputDir = String(r.outputDir ?? DEFAULT_OUTPUT_DIR);
   const port = Number(r.port ?? DEFAULT_PORT);
+  const rawTokenTtlMs = Number(r.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS);
+  const tokenTtlMs = Number.isFinite(rawTokenTtlMs) && rawTokenTtlMs >= MIN_TOKEN_TTL_MS
+    ? Math.floor(rawTokenTtlMs)
+    : DEFAULT_TOKEN_TTL_MS;
   return {
     configPath,
     exeDir: base,
     outputDir: isAbsolute(outputDir) ? outputDir : resolve(base, outputDir),
     files: {
-      homeName: String(files.homeName ?? DEFAULT_TXT_FILES.homeName),
-      homeScore: String(files.homeScore ?? DEFAULT_TXT_FILES.homeScore),
-      awayName: String(files.awayName ?? DEFAULT_TXT_FILES.awayName),
-      awayScore: String(files.awayScore ?? DEFAULT_TXT_FILES.awayScore),
-      clock: String(files.clock ?? DEFAULT_TXT_FILES.clock),
+      homeName: normalizeTxtFileName(files.homeName, DEFAULT_TXT_FILES.homeName, "homeName"),
+      homeScore: normalizeTxtFileName(files.homeScore, DEFAULT_TXT_FILES.homeScore, "homeScore"),
+      awayName: normalizeTxtFileName(files.awayName, DEFAULT_TXT_FILES.awayName, "awayName"),
+      awayScore: normalizeTxtFileName(files.awayScore, DEFAULT_TXT_FILES.awayScore, "awayScore"),
+      clock: normalizeTxtFileName(files.clock, DEFAULT_TXT_FILES.clock, "clock"),
     },
     openBrowserOnStart: r.openBrowserOnStart !== false,
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT,
@@ -173,7 +196,7 @@ function normalize(raw: unknown, configPath: string): AppConfig {
     obs: normalizeObsConfig(r.obs),
     accessPinHash: String(r.accessPinHash ?? ""),
     tokenSecret: String(r.tokenSecret ?? ""),
-    tokenTtlMs: Number(r.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS),
+    tokenTtlMs,
   };
 }
 

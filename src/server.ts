@@ -1,20 +1,77 @@
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { loadConfig } from "./config";
 import { MatchdayStore } from "./store";
 import { TxtWriter } from "./writer";
 import { MatchdayServer, APP_VERSION } from "./api";
-import { keepSystemAwake } from "./power";
+import { keepSystemAwake, type PowerRequest } from "./power";
 import { configureDiagnostics, diagnosticError } from "./diagnostics";
 import { isProcessAlive } from "./process";
 
 const WATCHDOG_INTERVAL_MS = 5_000;
 const WATCHDOG_MAX_LAG_MS = 2_000;
+const SHUTDOWN_FORCE_EXIT_MS = 5_000;
 // The writer only emits when the displayed second changes. A 25ms tick ensures
 // the second change is written to Clock.txt and broadcast within ~12ms of the
 // second boundary, eliminating phase drift and aliasing with OBS's 1.0s poll.
 const CLOCK_TICK_MS = 25;
+const CLOCK_IDLE_POLL_MS = 250;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+function windowsCmdPath(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  return join(systemRoot, "System32", "cmd.exe");
+}
+
+let kernel32LockApi: ReturnType<typeof loadKernel32LockApi> | null | undefined;
+
+function loadKernel32LockApi() {
+  if (process.platform !== "win32") return null;
+  try {
+    return dlopen("kernel32.dll", {
+      OpenProcess: {
+        args: [FFIType.u32, FFIType.i32, FFIType.u32],
+        returns: FFIType.ptr,
+      },
+      QueryFullProcessImageNameW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      CloseHandle: {
+        args: [FFIType.ptr],
+        returns: FFIType.i32,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+function queryWindowsProcessImageName(pid: number): string | null {
+  if (process.platform !== "win32") return null;
+  if (kernel32LockApi === undefined) kernel32LockApi = loadKernel32LockApi();
+  if (!kernel32LockApi) return null;
+
+  const handle = kernel32LockApi.symbols.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (!handle) return null;
+  try {
+    const buffer = Buffer.alloc(1024 * 2);
+    const size = new Uint32Array([1024]);
+    const ok = kernel32LockApi.symbols.QueryFullProcessImageNameW(handle, 0, ptr(buffer), ptr(size));
+    if (!ok || size[0] === 0) return null;
+    return buffer.toString("utf16le", 0, size[0]! * 2);
+  } catch {
+    return null;
+  } finally {
+    try {
+      kernel32LockApi.symbols.CloseHandle(handle);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function argValue(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -61,41 +118,60 @@ The initial PIN is generated randomly on first run. Save it and change it with
 --set-pin after installing the application.`);
 }
 
+function isLockHolderAlive(pid: number, expectedExeName: string): boolean {
+  if (!isProcessAlive(pid)) return false;
+  if (process.platform === "win32" && expectedExeName) {
+    const imagePath = queryWindowsProcessImageName(pid);
+    if (imagePath && basename(imagePath).toLowerCase() !== expectedExeName.toLowerCase()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function acquireLock(lockPath: string): boolean {
-  try {
-    writeFileSync(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+  const currentExeName = basename(process.execPath).toLowerCase();
+  const lockPayload = `${process.pid}\n${currentExeName}\n`;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      writeFileSync(lockPath, lockPayload, { encoding: "utf8", flag: "wx" });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
+
+    let staleContent: string;
+    try {
+      staleContent = readFileSync(lockPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return false;
+    }
+
+    const lines = staleContent.split(/\r?\n/);
+    const pid = Number((lines[0] ?? "").trim());
+    const recordedExeName = (lines[1] ?? "").trim().toLowerCase() || currentExeName;
+    if (Number.isInteger(pid) && pid > 0 && isLockHolderAlive(pid, recordedExeName)) {
+      return false;
+    }
+
+    try {
+      if (readFileSync(lockPath, "utf8") !== staleContent) continue;
+      unlinkSync(lockPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return false;
+    }
   }
 
-  let staleContent: string;
-  try {
-    staleContent = readFileSync(lockPath, "utf8");
-    const pid = Number(staleContent.trim());
-    if (Number.isInteger(pid) && pid > 0 && isProcessAlive(pid)) return false;
-  } catch {
-    staleContent = "";
-  }
-
-  try {
-    if (readFileSync(lockPath, "utf8") !== staleContent) return false;
-    unlinkSync(lockPath);
-  } catch {
-    return false;
-  }
-
-  try {
-    writeFileSync(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 function releaseLock(lockPath: string): void {
   try {
-    if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) unlinkSync(lockPath);
+    const firstLine = (readFileSync(lockPath, "utf8").split(/\r?\n/)[0] ?? "").trim();
+    if (firstLine === String(process.pid)) unlinkSync(lockPath);
   } catch {
     // já removido
   }
@@ -139,18 +215,21 @@ function printPinBox(pin: string): void {
   const pinRight = width - pinLeft - pin.length;
   const pinLine = `${cyan}|${" ".repeat(pinLeft)}${yellow}${bold}${pin}${reset}${cyan}${" ".repeat(pinRight)}|${reset}`;
 
-  console.log("");
-  console.log(`${cyan}${border}${reset}`);
-  console.log(line("MATCHDAY CONTROL"));
-  console.log(line("INITIAL PIN - SAVE IT"));
-  console.log(line());
-  console.log(pinLine);
-  console.log(line());
-  console.log(line("OPEN THE PANEL IN YOUR BROWSER"));
-  console.log(line("USE THIS PIN TO SIGN IN"));
-  console.log(line("CHANGE IT LATER: --set-pin 123456"));
-  console.log(`${cyan}${border}${reset}`);
-  console.log("");
+  const lines = [
+    "",
+    `${cyan}${border}${reset}`,
+    line("MATCHDAY CONTROL"),
+    line("INITIAL PIN - SAVE IT"),
+    line(),
+    pinLine,
+    line(),
+    line("OPEN THE PANEL IN YOUR BROWSER"),
+    line("USE THIS PIN TO SIGN IN"),
+    line("CHANGE IT LATER: --set-pin 123456"),
+    `${cyan}${border}${reset}`,
+    "",
+  ];
+  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 function printInitialPin(configPath: string): void {
@@ -164,7 +243,7 @@ function openBrowser(url: string): void {
   try {
     const command =
       process.platform === "win32"
-        ? ["cmd", "/c", "start", "", url]
+        ? [windowsCmdPath(), "/c", "start", "", url]
         : ["xdg-open", url];
     Bun.spawn(command, { stdout: "ignore", stderr: "ignore" });
     console.log(`[server] Opening the control panel in the browser: ${url}`);
@@ -185,7 +264,7 @@ function pauseInteractiveFailure(): void {
   if (process.stdin.isTTY !== true && process.stdout.isTTY !== true) return;
   console.error(`[diagnostics] Press any key to close this window. Full details: ${startupLogPath}`);
   try {
-    Bun.spawnSync(["cmd", "/c", "pause"], {
+    Bun.spawnSync([windowsCmdPath(), "/c", "pause"], {
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
@@ -230,34 +309,60 @@ function main(): void {
     process.exit(1);
   }
 
-  const storeResult = MatchdayStore.open(join(dataDir, "matchday.db"));
-  const store = storeResult.store;
-
-  const writer = new TxtWriter(config.outputDir, config.files);
+  let store: MatchdayStore | null = null;
+  let powerRequest: PowerRequest | null = null;
+  let app: MatchdayServer;
+  let writer: TxtWriter;
+  let server: ReturnType<MatchdayServer["start"]>;
+  let storeResult: ReturnType<typeof MatchdayStore.open>;
   let filesOk = true;
+
   try {
-    writer.probe();
+    storeResult = MatchdayStore.open(join(dataDir, "matchday.db"));
+    store = storeResult.store;
+
+    writer = new TxtWriter(config.outputDir, config.files);
+    try {
+      writer.probe();
+    } catch (error) {
+      filesOk = false;
+      console.error(
+        `[writer] Output directory is not writable (${config.outputDir}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const session = store.load();
+    app = new MatchdayServer({ config, store, writer, initialSession: session });
+    if (session.state) {
+      writer.writeState(session.state, Date.now(), true);
+      console.log(
+        `[server] Estado restaurado · v${session.state.version} · ${session.state.homeTeam} ${session.state.homeScore}-${session.state.awayScore} ${session.state.awayTeam}`,
+      );
+    } else {
+      console.log(`[server] No active match. Open http://localhost:${config.port} on the host computer to configure the teams.`);
+    }
+
+    server = app.start();
+    powerRequest = keepSystemAwake();
+    console.log("[power] Sleep, hibernation, and display shutdown disabled while the app is running.");
   } catch (error) {
-    filesOk = false;
-    console.error(
-      `[writer] Output directory is not writable (${config.outputDir}): ${error instanceof Error ? error.message : String(error)}`,
-    );
+    try {
+      powerRequest?.release();
+    } catch {
+      // ignore cleanup errors on startup failure
+    }
+    try {
+      store?.close();
+    } catch {
+      // ignore cleanup errors on startup failure
+    }
+    try {
+      releaseLock(lockPath);
+    } catch {
+      // ignore cleanup errors on startup failure
+    }
+    throw error;
   }
-
-  const session = store.load();
-  const app = new MatchdayServer({ config, store, writer, initialSession: session });
-  if (session.state) {
-    writer.writeState(session.state, Date.now(), true);
-    console.log(
-      `[server] Estado restaurado · v${session.state.version} · ${session.state.homeTeam} ${session.state.homeScore}-${session.state.awayScore} ${session.state.awayTeam}`,
-    );
-  } else {
-    console.log(`[server] No active match. Open http://localhost:${config.port} on the host computer to configure the teams.`);
-  }
-
-  const server = app.start();
-  const powerRequest = keepSystemAwake();
-  console.log("[power] Sleep, hibernation, and display shutdown disabled while the app is running.");
 
   if (storeResult.restoredFromBackup) {
     console.warn(`[server] Estado restaurado a partir de backup. ${storeResult.startupError ?? ""}`);
@@ -271,15 +376,27 @@ function main(): void {
     openBrowser(`http://localhost:${server.port ?? config.port}`);
   }
 
-  // Relógio: verifica frequentemente, mas só escreve/publica quando o valor muda.
-  setInterval(() => {
-    app.tickClock(Date.now());
-  }, CLOCK_TICK_MS);
+  // Relógio: corre a 25ms apenas quando o relógio está ativo; em pausa/inativo
+  // reduz para 250ms e evita chamar tickClock sem trabalho pendente.
+  let clockTimer: ReturnType<typeof setTimeout> | null = null;
+  let timersStopped = false;
+  function scheduleClockTick(): void {
+    if (timersStopped) return;
+    const now = Date.now();
+    const snapshot = app.snapshot(now);
+    const isRunning = Boolean(snapshot.state?.clockRunning && snapshot.clockSeconds < snapshot.clockMaxSeconds);
+    if (isRunning || writer.hasPendingRetries) {
+      app.tickClock(now);
+    }
+    clockTimer = setTimeout(scheduleClockTick, isRunning ? CLOCK_TICK_MS : CLOCK_IDLE_POLL_MS);
+    clockTimer.unref?.();
+  }
+  scheduleClockTick();
 
   // Monitor de lag do event loop: regista aviso se houver latência anormal,
   // mas nunca encerra o processo por auto-sabotagem durante o jogo.
   let lastTick = Date.now();
-  setInterval(() => {
+  const watchdogTimer = setInterval(() => {
     const now = Date.now();
     const lag = now - lastTick - WATCHDOG_INTERVAL_MS;
     lastTick = now;
@@ -287,18 +404,50 @@ function main(): void {
       console.warn(`[watchdog] Event loop lag: ${lag}ms.`);
     }
   }, WATCHDOG_INTERVAL_MS);
+  watchdogTimer.unref?.();
 
   let shuttingDown = false;
   function shutdown(code: number): void {
     if (shuttingDown) return;
     shuttingDown = true;
-    void app.stop().finally(() => {
-      powerRequest.release();
-      store.close();
-      releaseLock(lockPath);
-      console.log("[server] Matchday Control stopped.");
+    timersStopped = true;
+    if (clockTimer) {
+      clearTimeout(clockTimer);
+      clockTimer = null;
+    }
+    clearInterval(watchdogTimer);
+
+    const forceExitTimer = setTimeout(() => {
+      console.error("[server] Forced exit after shutdown timeout.");
       process.exit(code);
-    });
+    }, SHUTDOWN_FORCE_EXIT_MS);
+    forceExitTimer.unref?.();
+
+    void app
+      .stop()
+      .catch((error) => {
+        console.error(`[server] Error while stopping server: ${diagnosticError(error)}`);
+      })
+      .finally(() => {
+        try {
+          powerRequest?.release();
+        } catch (error) {
+          console.warn(`[power] Error releasing power request: ${diagnosticError(error)}`);
+        }
+        try {
+          store?.close();
+        } catch (error) {
+          console.warn(`[store] Error closing store: ${diagnosticError(error)}`);
+        }
+        try {
+          releaseLock(lockPath);
+        } catch (error) {
+          console.warn(`[server] Error releasing lock: ${diagnosticError(error)}`);
+        }
+        clearTimeout(forceExitTimer);
+        console.log("[server] Matchday Control stopped.");
+        process.exit(code);
+      });
   }
 
   fatalShutdown = shutdown;

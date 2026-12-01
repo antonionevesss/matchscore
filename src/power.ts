@@ -39,7 +39,13 @@ export function keepSystemAwake(): PowerRequest {
       release(): void {
         if (!active) return;
         active = false;
-        kernel32.symbols.SetThreadExecutionState(ES_CONTINUOUS);
+        try {
+          kernel32.symbols.SetThreadExecutionState(ES_CONTINUOUS);
+        } catch (error) {
+          console.warn(
+            `[power] Failed to release Windows power request: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       },
     };
   } catch (error) {

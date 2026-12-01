@@ -15,6 +15,7 @@ const LOG_FILE_NAME = "matchday.log";
 type DiagnosticLevel = "INFO" | "WARN" | "ERROR";
 
 let activeLogPath: string | null = null;
+let activeLogBytes = 0;
 let consoleForwardingInstalled = false;
 
 const nativeConsole = {
@@ -61,8 +62,8 @@ function formatArguments(values: unknown[]): string {
 }
 
 function rotateIfNeeded(path: string): void {
+  if (activeLogBytes < MAX_LOG_BYTES) return;
   try {
-    if (!existsSync(path) || statSync(path).size < MAX_LOG_BYTES) return;
     const previousPath = `${path}.1`;
     try {
       if (existsSync(previousPath)) unlinkSync(previousPath);
@@ -70,6 +71,7 @@ function rotateIfNeeded(path: string): void {
       // A full log must never prevent the application from starting.
     }
     renameSync(path, previousPath);
+    activeLogBytes = 0;
   } catch {
     // Best effort only: logging must never become a startup failure.
   }
@@ -78,8 +80,10 @@ function rotateIfNeeded(path: string): void {
 function append(level: DiagnosticLevel, message: string): void {
   if (!activeLogPath) return;
   try {
+    const line = `${new Date().toISOString()} [${level}] ${message}\n`;
     rotateIfNeeded(activeLogPath);
-    appendFileSync(activeLogPath, `${new Date().toISOString()} [${level}] ${message}\n`, "utf8");
+    appendFileSync(activeLogPath, line, "utf8");
+    activeLogBytes += Buffer.byteLength(line, "utf8");
   } catch {
     // There is no safe place left to report a logging failure.
   }
@@ -113,8 +117,14 @@ export function configureDiagnostics(options: { configPath?: string; logPath?: s
   for (const path of paths) {
     try {
       mkdirSync(dirname(path), { recursive: true });
-      appendFileSync(path, `${new Date().toISOString()} [INFO] --- Matchday Control startup ---\n`, "utf8");
+      const startupLine = `${new Date().toISOString()} [INFO] --- Matchday Control startup ---\n`;
+      appendFileSync(path, startupLine, "utf8");
       activeLogPath = path;
+      try {
+        activeLogBytes = statSync(path).size;
+      } catch {
+        activeLogBytes = Buffer.byteLength(startupLine, "utf8");
+      }
       installConsoleForwarding();
       return path;
     } catch {

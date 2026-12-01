@@ -44,6 +44,7 @@ test("remove temporário de backup antigo antes de criar a cópia", () => {
     const staleTemp = `${dbPath}.bak.${process.pid}.tmp`;
     writeFileSync(staleTemp, "temporário antigo", "utf8");
     store.commit({ ...first, homeScore: 1, version: 2 }, [first]);
+    store.flushBackup();
     assert.equal(existsSync(staleTemp), false);
     assert.equal(existsSync(`${dbPath}.bak`), true);
     store.close();
@@ -146,6 +147,47 @@ test("sem estado gravado devolve null", () => {
     const { store } = MatchdayStore.open(join(dir, "matchday.db"));
     assert.deepEqual(store.load(), { state: null, history: [] });
     store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("DB truncado a 0 bytes é restaurado a partir do backup", () => {
+  const dir = tempDir();
+  try {
+    const dbPath = join(dir, "matchday.db");
+    const { store } = MatchdayStore.open(dbPath);
+    const state = { ...createInitialState("A", "B"), homeScore: 3, awayScore: 1, version: 1 };
+    store.commit(state, []);
+    store.close();
+    assert.equal(existsSync(`${dbPath}.bak`), true);
+
+    // Simula perda de energia que trunca o ficheiro principal para 0 bytes.
+    writeFileSync(dbPath, "");
+    const result = MatchdayStore.open(dbPath);
+    assert.equal(result.restoredFromBackup, true);
+    assert.ok(result.startupError);
+    const session = result.store.load();
+    assert.equal(session.state?.homeScore, 3);
+    assert.equal(session.state?.awayScore, 1);
+    result.store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("backup após commit é debounced e flushed de forma síncrona em close()", () => {
+  const dir = tempDir();
+  try {
+    const dbPath = join(dir, "matchday.db");
+    const { store } = MatchdayStore.open(dbPath);
+    const state = { ...createInitialState("A", "B"), homeScore: 1, version: 1 };
+    store.commit(state, []);
+    // Imediatamente após commit o VACUUM INTO ainda não bloqueou o event loop.
+    assert.equal(existsSync(`${dbPath}.bak`), false);
+    // close() faz flush síncrono do backup pendente.
+    store.close();
+    assert.equal(existsSync(`${dbPath}.bak`), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

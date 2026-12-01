@@ -124,18 +124,32 @@ export function createInitialState(
   };
 }
 
+let cachedClockStartedAt: string | null = null;
+let cachedClockStartedAtMs = Number.NaN;
+
+function parseClockStartedAtMs(iso: string | null): number {
+  if (iso === null) return Number.NaN;
+  if (iso === cachedClockStartedAt) return cachedClockStartedAtMs;
+  const parsed = Date.parse(iso);
+  cachedClockStartedAt = iso;
+  cachedClockStartedAtMs = parsed;
+  return parsed;
+}
+
 /**
  * O relógio nunca depende de updates por segundo: o valor atual é derivado
  * do base + tempo decorrido desde clockStartedAt, e é sempre limitado ao
  * máximo do período em curso.
  */
 export function currentClockSeconds(state: MatchdayState, nowMs = Date.now()): number {
-  const startedAt = state.clockStartedAt ? Date.parse(state.clockStartedAt) : Number.NaN;
-  const elapsed =
-    state.clockRunning && Number.isFinite(startedAt)
-      ? Math.max(0, Math.floor((nowMs - startedAt) / 1000))
-      : 0;
   const max = MATCHDAY_PERIOD_MAX_SECONDS[state.period];
+  if (!state.clockRunning || !state.clockStartedAt) {
+    return Math.min(max, state.clockBaseSeconds);
+  }
+  const startedAt = parseClockStartedAtMs(state.clockStartedAt);
+  const elapsed = Number.isFinite(startedAt)
+    ? Math.max(0, Math.floor((nowMs - startedAt) / 1000))
+    : 0;
   return Math.min(max, state.clockBaseSeconds + elapsed);
 }
 
@@ -176,11 +190,13 @@ export function applyMatchdayAction(
     case "SET_CLOCK": {
       const max = MATCHDAY_PERIOD_MAX_SECONDS[state.period];
       const seconds = Math.min(max, Math.max(0, Math.floor(action.seconds)));
-      if (seconds === currentClockSeconds(state, nowMs)) return state;
+      const clockRunning = state.clockRunning && seconds < max;
+      if (seconds === currentClockSeconds(state, nowMs) && clockRunning === state.clockRunning) return state;
       return {
         ...state,
         clockBaseSeconds: seconds,
-        clockStartedAt: state.clockRunning ? nowIso : null,
+        clockRunning,
+        clockStartedAt: clockRunning ? nowIso : null,
         updatedAt: nowIso,
       };
     }

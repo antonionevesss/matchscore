@@ -153,3 +153,54 @@ test("cenas OBS personalizadas são normalizadas e preservam os defaults", () =>
   });
   assert.equal(configWithBackupIp.backupHost, "192.168.1.102");
 });
+
+test("tokenTtlMs inválido ou abaixo do mínimo usa o valor por omissão", () => {
+  const dir = tempDir();
+  try {
+    const configPath = join(dir, "config.json");
+    for (const badTtl of [0, -1000, 59_999, "not-a-number", null]) {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          tokenSecret: randomTokenSecret(),
+          tokenTtlMs: badTtl,
+        }),
+      );
+      const config = loadConfig({ configPath });
+      assert.equal(config.tokenTtlMs, 12 * 60 * 60 * 1000);
+    }
+
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        tokenSecret: randomTokenSecret(),
+        tokenTtlMs: 300_000,
+      }),
+    );
+    const valid = loadConfig({ configPath });
+    assert.equal(valid.tokenTtlMs, 300_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("files.* rejeita traversal de caminhos e separadores de diretórios", () => {
+  const dir = tempDir();
+  try {
+    const configPath = join(dir, "config.json");
+    for (const badName of ["../escape.txt", "..\\escape.txt", "sub/Clock.txt", "sub\\Clock.txt", "C:Clock.txt", "..", ".", ""]) {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          tokenSecret: randomTokenSecret(),
+          files: {
+            clock: badName,
+          },
+        }),
+      );
+      assert.throws(() => loadConfig({ configPath }), /Invalid filename for files\.clock/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

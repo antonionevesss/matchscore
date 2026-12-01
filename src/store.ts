@@ -15,9 +15,14 @@ export class ConflictError extends Error {
   }
 }
 
+const BACKUP_DEBOUNCE_MS = 2_500;
+
 export class MatchdayStore {
   private readonly backupPaths: [string, string];
   private db: Database;
+  private backupTimer: ReturnType<typeof setTimeout> | null = null;
+  private backupPending = false;
+  private closed = false;
 
   private constructor(dbPath: string, backupPaths: [string, string]) {
     this.backupPaths = backupPaths;
@@ -97,6 +102,32 @@ export class MatchdayStore {
           .run(JSON.stringify(state), JSON.stringify(history), state.version, now);
       }
     })();
+    this.scheduleBackup();
+  }
+
+  /** Agenda uma rotação de backup debounced para não bloquear o event loop a cada commit. */
+  private scheduleBackup(): void {
+    if (this.closed) return;
+    this.backupPending = true;
+    if (this.backupTimer) clearTimeout(this.backupTimer);
+    this.backupTimer = setTimeout(() => {
+      this.backupTimer = null;
+      if (!this.closed && this.backupPending) {
+        this.backupPending = false;
+        this.rotateBackup();
+      }
+    }, BACKUP_DEBOUNCE_MS);
+    this.backupTimer.unref?.();
+  }
+
+  /** Executa de imediato qualquer rotação de backup pendente. */
+  flushBackup(): void {
+    if (this.backupTimer) {
+      clearTimeout(this.backupTimer);
+      this.backupTimer = null;
+    }
+    if (this.closed || !this.backupPending) return;
+    this.backupPending = false;
     this.rotateBackup();
   }
 
@@ -114,8 +145,11 @@ export class MatchdayStore {
       if (existsSync(secondary)) unlinkSync(secondary);
       if (existsSync(primary)) renameSync(primary, secondary);
       renameSync(temp, primary);
-    } catch {
+    } catch (error) {
       // Backup falhou: o estado principal já está persistido; não derruba o processo.
+      console.warn(
+        `[store] Backup rotation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
       try {
         if (existsSync(temp)) unlinkSync(temp);
       } catch {
@@ -125,6 +159,9 @@ export class MatchdayStore {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.flushBackup();
+    this.closed = true;
     try {
       this.db.close();
     } catch {
@@ -174,12 +211,18 @@ function parsePersistedSession(row: Pick<StoredSessionRow, "state_json" | "histo
   }
 }
 
+function passesQuickCheck(db: Database): boolean {
+  const rows = db.query("PRAGMA quick_check").all() as Array<{ quick_check?: unknown }>;
+  return rows.length === 1 && rows[0]?.quick_check === "ok";
+}
+
 function isDatabaseUsable(dbPath: string): boolean {
   if (!existsSync(dbPath)) return true; // primeiro arranque: cria de raiz
   if (!looksLikeSqlite(dbPath)) return false;
   let probe: Database | null = null;
   try {
     probe = openDatabase(dbPath);
+    if (!passesQuickCheck(probe)) return false;
     migrate(probe);
     return hasValidPersistedSession(probe);
   } catch {
@@ -208,19 +251,35 @@ function restoreFromBackup(dbPath: string, backups: [string, string]): boolean {
     let candidate: Database | null = null;
     try {
       candidate = new Database(backup, { readonly: true, strict: true });
-      if (!hasValidPersistedSession(candidate)) continue;
+      if (!passesQuickCheck(candidate) || !hasValidPersistedSession(candidate)) continue;
       candidate.close();
       candidate = null;
-      copyFileSync(backup, dbPath);
-      // Remove sidecars WAL antigos para não contaminarem o ficheiro restaurado.
-      for (const sidecar of [`${dbPath}-wal`, `${dbPath}-shm`]) {
+      const restoreTemp = `${dbPath}.${process.pid}.restore.tmp`;
+      try {
         try {
-          unlinkSync(sidecar);
+          if (existsSync(restoreTemp)) unlinkSync(restoreTemp);
         } catch {
-          // não existe
+          // Melhor esforço de limpeza.
         }
+        copyFileSync(backup, restoreTemp);
+        // Remove sidecars WAL antigos para não contaminarem o ficheiro restaurado.
+        for (const sidecar of [`${dbPath}-wal`, `${dbPath}-shm`]) {
+          try {
+            unlinkSync(sidecar);
+          } catch {
+            // não existe
+          }
+        }
+        renameSync(restoreTemp, dbPath);
+        return true;
+      } catch {
+        try {
+          if (existsSync(restoreTemp)) unlinkSync(restoreTemp);
+        } catch {
+          // Melhor esforço de limpeza.
+        }
+        continue;
       }
-      return true;
     } catch {
       continue;
     } finally {
@@ -237,7 +296,6 @@ function restoreFromBackup(dbPath: string, backups: [string, string]): boolean {
 function looksLikeSqlite(path: string): boolean {
   try {
     const stat = statSync(path);
-    if (stat.size === 0) return true;
     if (stat.size < 16) return false;
     const handle = openSync(path, "r");
     try {
