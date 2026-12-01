@@ -30,8 +30,6 @@ interface PlayLoggerProps {
 
 export function PlayLogger({
   plays,
-  homeTeam,
-  awayTeam,
   busy,
   t,
   periodLabel,
@@ -42,7 +40,6 @@ export function PlayLogger({
   onExportPlays,
   onCopied,
 }: PlayLoggerProps) {
-  const [selectedSide, setSelectedSide] = useState<MatchPlaySide>("neutral");
   const [note, setNote] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingNote, setEditingNote] = useState("");
@@ -51,7 +48,7 @@ export function PlayLogger({
   async function handleQuickTap(type: MatchPlayType) {
     const currentNote = note.trim();
     setNote("");
-    await onAddPlay(type, selectedSide, currentNote);
+    await onAddPlay(type, "home", currentNote);
   }
 
   async function handleNoteSubmit(event: FormEvent) {
@@ -59,13 +56,7 @@ export function PlayLogger({
     const trimmed = note.trim();
     if (!trimmed) return;
     setNote("");
-    await onAddPlay("NOTE", selectedSide, trimmed);
-  }
-
-  function sideLabel(side: MatchPlaySide): string {
-    if (side === "home") return homeTeam;
-    if (side === "away") return awayTeam;
-    return t("plays.side.neutral");
+    await onAddPlay("NOTE", "home", trimmed);
   }
 
   async function handleCopyAll() {
@@ -74,7 +65,7 @@ export function PlayLogger({
     const text = chronological
       .map(
         (p) =>
-          `${formatClock(p.clockSeconds)} | ${periodLabel(p.period)} | ${t(`plays.type.${p.type}`)} | ${sideLabel(p.side)}${p.note ? ` | ${p.note}` : ""}`,
+          `${formatClock(p.clockSeconds)} | ${periodLabel(p.period)} | ${t(`plays.type.${p.type}`)}${p.note ? ` | ${p.note}` : ""}`,
       )
       .join("\n");
     try {
@@ -89,25 +80,6 @@ export function PlayLogger({
     <div className="grid gap-4 lg:grid-cols-[minmax(320px,0.95fr)_minmax(420px,1.25fr)]">
       {/* Left: 1-tap Tagging Pad */}
       <section className="editorial-card flex flex-col gap-3 p-4">
-        <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-1">
-          {(["neutral", "home", "away"] as const).map((side) => {
-            const active = selectedSide === side;
-            return (
-              <button
-                key={side}
-                type="button"
-                onClick={() => setSelectedSide(side)}
-                className={`min-h-9 truncate rounded-lg px-2 text-xs font-bold transition ${
-                  active
-                    ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
-                    : "text-[var(--dim)] hover:text-white"
-                }`}
-              >
-                {sideLabel(side)}
-              </button>
-            );
-          })}
-        </div>
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
           {QUICK_PLAY_TYPES.map((type) => (
@@ -224,7 +196,6 @@ export function PlayLogger({
                     {periodLabel(play.period)}
                   </span>
                   <span className="font-bold text-white">{t(`plays.type.${play.type}`)}</span>
-                  <span className="text-[11px] text-[var(--dim)]">{sideLabel(play.side)}</span>
 
                   {isEditing ? (
                     <form

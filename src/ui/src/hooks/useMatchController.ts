@@ -30,6 +30,7 @@ import type {
   ObsSettingsPayload,
   PageId,
   SnapshotPayload,
+  TailscaleStatus,
 } from "../lib/types";
 
 function normalizePage(value: string): PageId {
@@ -54,6 +55,7 @@ export function useMatchController() {
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [busy, setBusy] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
+  const [showPendingBanner, setShowPendingBanner] = useState(false);
   const [obsBusy, setObsBusy] = useState(false);
   const [obsLaunchBusy, setObsLaunchBusy] = useState(false);
   const [obsTesting, setObsTesting] = useState(false);
@@ -70,6 +72,8 @@ export function useMatchController() {
   const [obsSettings, setObsSettings] = useState<ObsSettingsPayload | null>(null);
   const [obsSettingsLoading, setObsSettingsLoading] = useState(false);
   const [obsSettingsBusy, setObsSettingsBusy] = useState(false);
+  const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
+  const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
 
   // Mutable refs for high-frequency clock sync, SSE, and command queue
@@ -93,6 +97,7 @@ export function useMatchController() {
 
   const pendingActionsRef = useRef<MatchdayAction[]>([]);
   const drainingRef = useRef(false);
+  const pendingBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
   const offlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -159,6 +164,28 @@ export function useMatchController() {
     }
   }, []);
 
+  const syncPendingState = useCallback(() => {
+    const count = pendingActionsRef.current.length;
+    setPendingCount(count);
+    setBusy(count > 0);
+    if (count > 0) {
+      if (!pendingBannerTimerRef.current) {
+        pendingBannerTimerRef.current = setTimeout(() => {
+          pendingBannerTimerRef.current = null;
+          if (pendingActionsRef.current.length > 0) {
+            setShowPendingBanner(true);
+          }
+        }, 600);
+      }
+    } else {
+      if (pendingBannerTimerRef.current) {
+        clearTimeout(pendingBannerTimerRef.current);
+        pendingBannerTimerRef.current = null;
+      }
+      setShowPendingBanner(false);
+    }
+  }, []);
+
   const logout = useCallback(
     (quiet = false) => {
       tokenRef.current = null;
@@ -169,11 +196,14 @@ export function useMatchController() {
       lastPersistedVersionRef.current = null;
       lastStateAtRef.current = 0;
       clockSyncRef.current = null;
+      pendingActionsRef.current.length = 0;
+      syncPendingState();
       setHealth(null);
       setLogs([]);
       setLogsTotal(0);
       setPlays([]);
       setObsSettings(null);
+      setTailscale(null);
       safeStorageRemove(TOKEN_STORAGE_KEY);
       if (sourceRef.current) {
         sourceRef.current.close();
@@ -186,7 +216,7 @@ export function useMatchController() {
       releaseWakeLock();
       if (!quiet) setNotice("info", t("notice.loggedOut"));
     },
-    [releaseWakeLock, setNotice, t],
+    [releaseWakeLock, setNotice, syncPendingState, t],
   );
 
   const markServerOnline = useCallback(() => {
@@ -461,10 +491,9 @@ export function useMatchController() {
       }
     } finally {
       drainingRef.current = false;
-      setPendingCount(pendingActionsRef.current.length);
-      setBusy(pendingActionsRef.current.length > 0);
+      syncPendingState();
     }
-  }, [acceptSnapshot, apiCallbacks, setNotice, t]);
+  }, [acceptSnapshot, apiCallbacks, setNotice, syncPendingState, t]);
 
   const sendAction = useCallback(
     (action: MatchdayAction) => {
@@ -477,11 +506,49 @@ export function useMatchController() {
         }
       }
       pendingActionsRef.current.push(action);
-      setPendingCount(pendingActionsRef.current.length);
-      setBusy(true);
+      syncPendingState();
       void drainCommands();
     },
-    [drainCommands],
+    [drainCommands, syncPendingState],
+  );
+
+  const refreshTailscale = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const data = await apiJson<TailscaleStatus>("/api/tailscale", {}, apiCallbacks());
+      setTailscale(data);
+    } catch {
+      // optional on status page
+    }
+  }, [apiCallbacks]);
+
+  const toggleTailscaleFunnel = useCallback(
+    async (enabled: boolean) => {
+      if (tailscaleBusy || !tokenRef.current) return;
+      setTailscaleBusy(true);
+      try {
+        const payload = await apiJson<{ tailscale?: TailscaleStatus }>(
+          "/api/tailscale/funnel",
+          { method: "POST", body: JSON.stringify({ enabled }) },
+          apiCallbacks(),
+        );
+        if (payload.tailscale) {
+          setTailscale(payload.tailscale);
+          setNotice(
+            "success",
+            payload.tailscale.funnelActive
+              ? t("tailscale.enabledNotice")
+              : t("tailscale.disabledNotice"),
+          );
+        }
+      } catch (error) {
+        const err = error as ErrorWithCode;
+        if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+      } finally {
+        setTailscaleBusy(false);
+      }
+    },
+    [apiCallbacks, setNotice, t, tailscaleBusy],
   );
 
   const loadObsSettings = useCallback(async () => {
@@ -513,9 +580,12 @@ export function useMatchController() {
         if (Array.isArray(p.plays)) setPlays(p.plays);
       })
       .catch(() => {});
-    if (pageRef.current === "status") void refreshLogs();
+    if (pageRef.current === "status") {
+      void refreshLogs();
+      void refreshTailscale();
+    }
     if (pageRef.current === "settings") void loadObsSettings();
-  }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, requestWakeLock]);
+  }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, refreshTailscale, requestWakeLock]);
 
   const login = useCallback(
     async (pin: string) => {
@@ -574,10 +644,13 @@ export function useMatchController() {
         window.history.pushState(null, "", `#${next}`);
       }
       setPageState(next);
-      if (next === "status") void refreshLogs();
+      if (next === "status") {
+        void refreshLogs();
+        void refreshTailscale();
+      }
       if (next === "settings") void loadObsSettings();
     },
-    [loadObsSettings, refreshLogs],
+    [loadObsSettings, refreshLogs, refreshTailscale],
   );
 
   // Boot & lifecycle listeners
@@ -685,6 +758,10 @@ export function useMatchController() {
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("keydown", onKeyDown);
       if (sourceRef.current) sourceRef.current.close();
+      if (pendingBannerTimerRef.current) {
+        clearTimeout(pendingBannerTimerRef.current);
+        pendingBannerTimerRef.current = null;
+      }
       releaseWakeLock();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -843,6 +920,7 @@ export function useMatchController() {
       if (healthPayload.obs) updateObsState(healthPayload.obs);
       if (settingsPayload.settings) setObsSettings(settingsPayload.settings);
       await loadLogs();
+      void refreshTailscale();
       setNotice("success", t("info.refreshed"));
     } catch (error) {
       const err = error as ErrorWithCode;
@@ -850,7 +928,7 @@ export function useMatchController() {
     } finally {
       setInfoBusy(false);
     }
-  }, [acceptSnapshot, apiCallbacks, infoBusy, loadLogs, markServerOnline, setNotice, t, updateObsState]);
+  }, [acceptSnapshot, apiCallbacks, infoBusy, loadLogs, markServerOnline, refreshTailscale, setNotice, t, updateObsState]);
 
   const applyLogFilters = useCallback(
     (filters: { query: string; category: string; level: string }) => {
@@ -1048,6 +1126,7 @@ export function useMatchController() {
     connection,
     busy,
     pendingCount,
+    showPendingBanner,
     obsBusy,
     obsLaunchBusy,
     obsTesting,
@@ -1064,6 +1143,8 @@ export function useMatchController() {
     obsSettings,
     obsSettingsLoading,
     obsSettingsBusy,
+    tailscale,
+    tailscaleBusy,
     notices,
     clockSync: clockSyncRef.current,
     clockStartedAtMs: clockStartedAtMsRef.current,
@@ -1092,5 +1173,6 @@ export function useMatchController() {
     deletePlay,
     clearPlays,
     exportPlays,
+    toggleTailscaleFunnel,
   };
 }

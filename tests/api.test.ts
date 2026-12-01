@@ -3,10 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { APP_VERSION, MatchdayServer } from "../src/api";
+import { APP_VERSION, isLocalRequest, MatchdayServer } from "../src/api";
 import { hashAccessPassword, randomTokenSecret } from "../src/auth";
 import type { ObsConfig } from "../src/config";
 import type { ObsLaunchResult } from "../src/obs-launcher";
+import type { TailscaleStatus } from "../src/tailscale";
 import { MatchdayStore } from "../src/store";
 import { TxtWriter } from "../src/writer";
 
@@ -28,9 +29,12 @@ interface TestHarness {
 
 async function startApp(options: {
   local?: boolean;
+  useRealLocalCheck?: boolean;
   obs?: ObsConfig;
   launchObsProcess?: (configuredPath?: string) => ObsLaunchResult;
   focusObsProcess?: () => boolean;
+  getTailscaleStatus?: (port: number) => Promise<TailscaleStatus>;
+  setTailscaleFunnel?: (port: number, enabled: boolean) => Promise<TailscaleStatus>;
 } = {}): Promise<TestHarness> {
   const dir = mkdtempSync(join(tmpdir(), "mc-api-"));
   const dbPath = join(dir, "matchday.db");
@@ -57,7 +61,16 @@ async function startApp(options: {
   const { store } = MatchdayStore.open(dbPath);
   const writer = new TxtWriter(outputDir);
   const localCheck = () => options.local ?? false;
-  const app = new MatchdayServer({ config, store, writer, localCheck, launchObsProcess: options.launchObsProcess, focusObsProcess: options.focusObsProcess });
+  const app = new MatchdayServer({
+    config,
+    store,
+    writer,
+    localCheck: options.useRealLocalCheck ? undefined : localCheck,
+    launchObsProcess: options.launchObsProcess,
+    focusObsProcess: options.focusObsProcess,
+    getTailscaleStatus: options.getTailscaleStatus,
+    setTailscaleFunnel: options.setTailscaleFunnel,
+  });
   const server = app.start(0);
   const baseUrl = `http://127.0.0.1:${server.port}`;
   return {
@@ -704,6 +717,7 @@ test("entrega sw.js e responde a ping sem autenticação", async () => {
     assert.match(swRes.headers.get("content-type") || "", /javascript/);
     const swBody = await swRes.text();
     assert.ok(swBody.includes(`matchday-shell-v${APP_VERSION}`));
+    assert.match(swBody, new RegExp(`const CACHE_NAME = "matchday-shell-v${APP_VERSION.replace(/\./g, "\\.")}-[0-9a-f]{16}";`));
     assert.ok(swBody.includes('const ASSETS = ["/"];'));
     assert.ok(swBody.includes('if (event.request.method !== "GET") return;'));
     assert.ok(swBody.includes("event.waitUntil("));
@@ -1101,5 +1115,122 @@ test("registo de jogadas (/api/plays) cria, edita nota, exporta TXT/CSV e limpa"
     assert.equal(listAfter.plays.length, 0);
   } finally {
     await harness.stop();
+  }
+});
+
+test("isLocalRequest rejeita pedidos 127.0.0.1 com cabeçalhos de proxy ou Tailscale Funnel", async () => {
+  const fakeServer = { requestIP: () => ({ address: "127.0.0.1" }) } as unknown as Parameters<typeof isLocalRequest>[1];
+  assert.equal(isLocalRequest(new Request("http://127.0.0.1/"), fakeServer), true);
+
+  for (const header of [
+    "x-forwarded-for",
+    "forwarded",
+    "x-forwarded-host",
+    "tailscale-funnel-request",
+    "cf-connecting-ip",
+  ]) {
+    assert.equal(
+      isLocalRequest(new Request("http://127.0.0.1/", { headers: { [header]: "1.2.3.4" } }), fakeServer),
+      false,
+      `expected ${header} to be treated as remote`,
+    );
+  }
+
+  const harness = await startApp({ useRealLocalCheck: true });
+  try {
+    const token = await login(harness.baseUrl);
+
+    const proxied = await fetch(`${harness.baseUrl}/api/setup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "x-forwarded-for": "203.0.113.10",
+      },
+      body: JSON.stringify({ homeTeam: "ACADÉMICA", awayTeam: "BENFICA" }),
+    });
+    assert.equal(proxied.status, 403);
+
+    const funneled = await fetch(`${harness.baseUrl}/api/setup`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "tailscale-funnel-request": "1",
+      },
+      body: JSON.stringify({ homeTeam: "ACADÉMICA", awayTeam: "BENFICA" }),
+    });
+    assert.equal(funneled.status, 403);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("GET /api/tailscale e POST /api/tailscale/funnel exigem autenticação e acesso local para alterar Funnel", async () => {
+  let funnelActive = false;
+  const mockStatus = (port: number): TailscaleStatus => ({
+    available: true,
+    running: true,
+    dnsName: "matchday.tailnet.ts.net",
+    tailnetUrl: `http://matchday.tailnet.ts.net:${port}`,
+    funnelActive,
+    funnelUrl: funnelActive ? "https://matchday.tailnet.ts.net" : null,
+    error: null,
+  });
+
+  const remoteHarness = await startApp({
+    useRealLocalCheck: true,
+    getTailscaleStatus: async (port) => mockStatus(port),
+    setTailscaleFunnel: async (port, enabled) => {
+      funnelActive = enabled;
+      return mockStatus(port);
+    },
+  });
+
+  try {
+    const unauthGet = await fetch(`${remoteHarness.baseUrl}/api/tailscale`);
+    assert.equal(unauthGet.status, 401);
+
+    const unauthPost = await fetch(`${remoteHarness.baseUrl}/api/tailscale/funnel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(unauthPost.status, 401);
+
+    const token = await login(remoteHarness.baseUrl);
+    const authGet = await fetch(`${remoteHarness.baseUrl}/api/tailscale`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(authGet.status, 200);
+    const statusBody = (await authGet.json()) as TailscaleStatus;
+    assert.equal(statusBody.available, true);
+    assert.equal(statusBody.funnelActive, false);
+
+    const proxiedPost = await fetch(`${remoteHarness.baseUrl}/api/tailscale/funnel`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "x-forwarded-for": "198.51.100.2",
+      },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(proxiedPost.status, 403);
+
+    const localPost = await fetch(`${remoteHarness.baseUrl}/api/tailscale/funnel`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(localPost.status, 200);
+    const postBody = (await localPost.json()) as { tailscale: TailscaleStatus };
+    assert.equal(postBody.tailscale.funnelActive, true);
+    assert.equal(postBody.tailscale.funnelUrl, "https://matchday.tailnet.ts.net");
+  } finally {
+    await remoteHarness.stop();
   }
 });

@@ -1,8 +1,15 @@
-import { Download, Filter, RefreshCw } from "lucide-react";
+import { Copy, Download, Filter, Globe, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { ObsScenesGrid, ObsUtilityButtons } from "../components/ObsControls";
 import { formatDateTime } from "../lib/i18n";
-import type { ConnectionState, HealthPayload, Language, LogEntry, ObsRuntimeState } from "../lib/types";
+import type {
+  ConnectionState,
+  HealthPayload,
+  Language,
+  LogEntry,
+  ObsRuntimeState,
+  TailscaleStatus,
+} from "../lib/types";
 
 interface StatusPageProps {
   connection: ConnectionState;
@@ -27,6 +34,10 @@ interface StatusPageProps {
   onRetryObs: () => void;
   onFocusObs: () => void;
   onPreviewObs: () => void;
+  tailscale: TailscaleStatus | null;
+  tailscaleBusy: boolean;
+  onToggleFunnel: (enabled: boolean) => void;
+  onCopiedFunnelUrl: () => void;
 }
 
 export function StatusPage({
@@ -52,6 +63,10 @@ export function StatusPage({
   onRetryObs,
   onFocusObs,
   onPreviewObs,
+  tailscale,
+  tailscaleBusy,
+  onToggleFunnel,
+  onCopiedFunnelUrl,
 }: StatusPageProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -251,6 +266,79 @@ export function StatusPage({
             onFocus={onFocusObs}
             onPreview={onPreviewObs}
           />
+        </div>
+      </section>
+
+      <section className="editorial-card grid gap-3 p-4 lg:grid-cols-[1fr_auto] lg:items-center">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
+              {t("tailscale.title")}
+            </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wider ${
+                tailscale?.funnelActive
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : tailscale?.running
+                    ? "border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent-soft)]"
+                    : "border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)]"
+              }`}
+            >
+              {tailscale?.funnelActive
+                ? t("tailscale.status.active")
+                : tailscale?.running
+                  ? t("tailscale.status.ready")
+                  : tailscale?.available
+                    ? t("tailscale.status.offline")
+                    : t("tailscale.status.unavailable")}
+            </span>
+          </div>
+          <p className="text-xs text-[var(--dim)]">{t("tailscale.description")}</p>
+          {tailscale?.error ? <p className="text-xs text-red-300">{tailscale.error}</p> : null}
+          {tailscale?.funnelActive && tailscale.funnelUrl ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <code className="max-w-full truncate rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-white">
+                {tailscale.funnelUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!tailscale.funnelUrl) return;
+                  void navigator.clipboard
+                    .writeText(tailscale.funnelUrl)
+                    .then(() => onCopiedFunnelUrl())
+                    .catch(() => {});
+                }}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 text-xs font-bold text-white transition hover:bg-[var(--surface-3)]"
+              >
+                <Copy className="h-3 w-3 text-[var(--accent)]" />
+                <span>{t("tailscale.copyLink")}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+          {tailscale?.funnelActive ? (
+            <button
+              type="button"
+              disabled={tailscaleBusy}
+              onClick={() => onToggleFunnel(false)}
+              className="min-h-10 rounded-xl border border-red-500/35 bg-red-500/15 px-4 text-xs font-bold text-red-200 transition hover:bg-red-500/25 disabled:opacity-50"
+            >
+              {tailscaleBusy ? t("tailscale.updating") : t("tailscale.disable")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={tailscaleBusy || !tailscale?.available || !tailscale?.running}
+              onClick={() => onToggleFunnel(true)}
+              className="min-h-10 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent)]/15 px-4 text-xs font-bold text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 disabled:opacity-45"
+            >
+              {tailscaleBusy ? t("tailscale.updating") : t("tailscale.enable")}
+            </button>
+          )}
         </div>
       </section>
 

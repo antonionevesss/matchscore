@@ -95,6 +95,16 @@ export interface ClockSyncState {
   clientPerfMs: number;
 }
 
+export interface TailscaleStatus {
+  available: boolean;
+  running: boolean;
+  dnsName: string | null;
+  tailnetUrl: string | null;
+  funnelActive: boolean;
+  funnelUrl: string | null;
+  error: string | null;
+}
+
 export interface ErrorWithCode extends Error {
   code?: string;
 }

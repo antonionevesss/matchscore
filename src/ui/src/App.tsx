@@ -33,7 +33,7 @@ export function App() {
             onChangeLanguage={c.setLanguage}
           />
 
-          {c.connection === "offline" || c.pendingCount > 0 ? (
+          {c.connection === "offline" || c.showPendingBanner ? (
             <div
               role="status"
               className={`border-b px-4 py-1.5 text-center text-xs font-semibold ${
@@ -102,6 +102,10 @@ export function App() {
               onRetryObs={() => void c.retryObs()}
               onFocusObs={() => void c.focusObs()}
               onPreviewObs={() => void c.previewObs()}
+              tailscale={c.tailscale}
+              tailscaleBusy={c.tailscaleBusy}
+              onToggleFunnel={(enabled) => void c.toggleTailscaleFunnel(enabled)}
+              onCopiedFunnelUrl={() => c.setNotice("success", c.t("tailscale.copied"))}
             />
           ) : (
             <SettingsPage

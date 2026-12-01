@@ -12,6 +12,7 @@ import { TxtWriter } from "./writer";
 import { DEFAULT_OBS_CONFIG, isValidObsSceneKey, normalizeObsConfig, saveObsConfig, type AppConfig, type ObsConfig } from "./config";
 import { ObsWebSocketClient, type ObsSceneKey } from "./obs";
 import { focusObsWindow, launchObs as launchObsProcess, type ObsLaunchResult } from "./obs-launcher";
+import { getTailscaleStatus, setTailscaleFunnel, type TailscaleStatus } from "./tailscale";
 import { isLogCategory, isLogLevel, PersistentLogStore, type AppLogEvent, type LogQuery } from "./log";
 import embeddedUi from "./ui/index.html";
 import packageMetadata from "../package.json" with { type: "json" };
@@ -47,14 +48,15 @@ function computeInlineScriptHashes(html: string): string[] {
 const UI_HTML = loadUiHtml();
 const UI_HTML_BYTES = new TextEncoder().encode(UI_HTML);
 const UI_HTML_GZIP = Bun.gzipSync(UI_HTML_BYTES);
-const UI_HTML_ETAG = `W/"${APP_VERSION}-${createHash("sha256").update(UI_HTML_BYTES).digest("hex").slice(0, 16)}"`;
+const UI_HTML_HASH = createHash("sha256").update(UI_HTML_BYTES).digest("hex").slice(0, 16);
+const UI_HTML_ETAG = `W/"${APP_VERSION}-${UI_HTML_HASH}"`;
 const INLINE_SCRIPT_HASHES = computeInlineScriptHashes(UI_HTML);
 const SCRIPT_SRC_DIRECTIVE = INLINE_SCRIPT_HASHES.length > 0 ? INLINE_SCRIPT_HASHES.join(" ") : "'none'";
 const CONTENT_SECURITY_POLICY =
   `default-src 'self'; script-src ${SCRIPT_SRC_DIRECTIVE}; style-src 'unsafe-inline'; font-src data: 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 
 const SW_SCRIPT = `
-const CACHE_NAME = "matchday-shell-v${APP_VERSION}";
+const CACHE_NAME = "matchday-shell-v${APP_VERSION}-${UI_HTML_HASH}";
 const ASSETS = ["/"];
 
 self.addEventListener("install", (event) => {
@@ -171,6 +173,8 @@ export class MatchdayServer {
   private readonly obs: ObsWebSocketClient;
   private readonly launchObsProcess: (configuredPath?: string) => ObsLaunchResult;
   private readonly focusObsProcess: () => boolean;
+  private readonly fetchTailscaleStatus: (port: number) => Promise<TailscaleStatus>;
+  private readonly configureTailscaleFunnel: (port: number, enabled: boolean) => Promise<TailscaleStatus>;
   private readonly localCheck: (request: Request, server: BunServer) => boolean;
   private readonly subscribers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private readonly authAttempts = new Map<string, AuthAttempt>();
@@ -189,6 +193,8 @@ export class MatchdayServer {
     localCheck?: (request: Request, server: BunServer) => boolean;
     launchObsProcess?: (configuredPath?: string) => ObsLaunchResult;
     focusObsProcess?: () => boolean;
+    getTailscaleStatus?: (port: number) => Promise<TailscaleStatus>;
+    setTailscaleFunnel?: (port: number, enabled: boolean) => Promise<TailscaleStatus>;
   }) {
     this.config = options.config;
     this.store = options.store;
@@ -201,6 +207,8 @@ export class MatchdayServer {
     this.logStore = new PersistentLogStore(join(options.config.exeDir, "events.jsonl"));
     this.launchObsProcess = options.launchObsProcess ?? launchObsProcess;
     this.focusObsProcess = options.focusObsProcess ?? focusObsWindow;
+    this.fetchTailscaleStatus = options.getTailscaleStatus ?? getTailscaleStatus;
+    this.configureTailscaleFunnel = options.setTailscaleFunnel ?? setTailscaleFunnel;
     this.localCheck = options.localCheck ?? isLocalRequest;
     this.addLog({ category: "system", level: "info", message: "Control initialized." });
   }
@@ -672,6 +680,31 @@ export class MatchdayServer {
         const body = await jsonObject(request) as { homeTeam?: unknown; awayTeam?: unknown };
         return jsonResponse(this.handleSetup(body));
       }
+      if (path === "/api/tailscale" && request.method === "GET") {
+        this.requireAuth(request, url);
+        return jsonResponse(await this.fetchTailscaleStatus(server.port ?? this.config.port));
+      }
+      if (path === "/api/tailscale/funnel" && request.method === "POST") {
+        this.requireAuth(request, url);
+        if (!this.localCheck(request, server)) {
+          throw new HttpError(403, "Tailscale Funnel can only be configured on the host computer (127.0.0.1).");
+        }
+        const body = await jsonObject(request) as { enabled?: unknown };
+        if (typeof body.enabled !== "boolean") {
+          throw new HttpError(400, "Invalid enabled flag.");
+        }
+        const status = await this.configureTailscaleFunnel(server.port ?? this.config.port, body.enabled);
+        this.addLog({
+          category: "system",
+          level: status.error ? "warning" : "info",
+          message: status.error
+            ? `Tailscale Funnel error: ${status.error}`
+            : body.enabled
+              ? "Tailscale Funnel enabled."
+              : "Tailscale Funnel disabled.",
+        });
+        return jsonResponse({ tailscale: status });
+      }
       if (path === "/api/health" && request.method === "GET") {
         if (this.isAuthenticated(request)) {
           return jsonResponse(await this.health());
@@ -1055,7 +1088,20 @@ export class MatchdayServer {
 
 }
 
-function isLocalRequest(request: Request, server: BunServer): boolean {
+const PROXY_FORWARDING_HEADERS = [
+  "x-forwarded-for",
+  "forwarded",
+  "x-forwarded-host",
+  "tailscale-funnel-request",
+  "cf-connecting-ip",
+] as const;
+
+export function isLocalRequest(request: Request, server: BunServer): boolean {
+  for (const header of PROXY_FORWARDING_HEADERS) {
+    if (request.headers.has(header)) {
+      return false;
+    }
+  }
   const ip = server.requestIP(request)?.address;
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
 }
