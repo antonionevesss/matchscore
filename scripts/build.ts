@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { embedFonts } from "./embed-fonts.ts";
+import { buildUi } from "./build-ui.ts";
 import { isProcessAlive } from "../src/process";
 import packageMetadata from "../package.json" with { type: "json" };
 
@@ -66,7 +66,7 @@ if (existsSync(migratedConfig)) {
 }
 
 console.log("[build] compiling MatchdayControl.exe…");
-embedFonts();
+buildUi();
 const result = Bun.spawnSync(
   [
     "bun",
