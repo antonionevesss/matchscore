@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
 const ACCESS_PIN_PREFIX = "scrypt";
 
@@ -33,6 +33,32 @@ export function verifyAccessPassword(value: string, storedHash: string): boolean
   } catch {
     return false;
   }
+}
+
+export function verifyAccessPasswordAsync(value: string, storedHash: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const [prefix, salt, digest] = String(storedHash).split("$");
+      if (!isAccessPasswordHash(storedHash) || prefix !== ACCESS_PIN_PREFIX || !salt || !digest) {
+        resolve(false);
+        return;
+      }
+      const expected = Buffer.from(digest, "hex");
+      scrypt(String(value ?? ""), salt, expected.length, (error, candidate) => {
+        if (error || !candidate) {
+          resolve(false);
+          return;
+        }
+        try {
+          resolve(candidate.length === expected.length && timingSafeEqual(candidate, expected));
+        } catch {
+          resolve(false);
+        }
+      });
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 export function randomTokenSecret(): string {

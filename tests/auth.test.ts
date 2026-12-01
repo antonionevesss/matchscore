@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hashAccessPassword, randomTokenSecret, signToken, verifyAccessPassword, verifyToken } from "../src/auth";
+import { hashAccessPassword, randomTokenSecret, signToken, verifyAccessPassword, verifyAccessPasswordAsync, verifyToken } from "../src/auth";
 
 test("PIN operacional é validado contra um hash", () => {
   const hash = hashAccessPassword("246810");
@@ -8,6 +8,14 @@ test("PIN operacional é validado contra um hash", () => {
   assert.equal(verifyAccessPassword("123456", hash), false);
   assert.equal(verifyAccessPassword("246810 ", hash), false);
   assert.equal(verifyAccessPassword("246810", "hash inválido"), false);
+});
+
+test("PIN operacional é validado assincronamente contra um hash", async () => {
+  const hash = hashAccessPassword("246810");
+  assert.equal(await verifyAccessPasswordAsync("246810", hash), true);
+  assert.equal(await verifyAccessPasswordAsync("123456", hash), false);
+  assert.equal(await verifyAccessPasswordAsync("246810 ", hash), false);
+  assert.equal(await verifyAccessPasswordAsync("246810", "hash inválido"), false);
 });
 
 test("tokens assinados verificam e expiram", () => {

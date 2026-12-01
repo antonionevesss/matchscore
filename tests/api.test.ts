@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -88,16 +88,32 @@ async function login(baseUrl: string): Promise<string> {
   return body.token;
 }
 
-test("health responde sem autenticação", async () => {
+test("health devolve resposta mínima sem autenticação e detalhes completos quando autenticado", async () => {
   const harness = await startApp();
   try {
-    const response = await fetch(`${harness.baseUrl}/api/health`);
-    assert.equal(response.status, 200);
-    const body = (await response.json()) as Record<string, unknown>;
-    assert.equal(body.status, "ok");
-    assert.equal(body.stateVersion, null);
-    assert.equal(body.filesOk, true);
-    assert.ok(Number.isFinite(body.serverNowMs));
+    const unauthResponse = await fetch(`${harness.baseUrl}/api/health`);
+    assert.equal(unauthResponse.status, 200);
+    const unauthBody = (await unauthResponse.json()) as Record<string, unknown>;
+    assert.deepEqual(unauthBody, { status: "ok", version: APP_VERSION });
+    assert.equal("obs" in unauthBody, false);
+    assert.equal("port" in unauthBody, false);
+    assert.equal("uptime" in unauthBody, false);
+    assert.equal("stateVersion" in unauthBody, false);
+
+    const token = await login(harness.baseUrl);
+    const authResponse = await fetch(`${harness.baseUrl}/api/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(authResponse.status, 200);
+    const authBody = (await authResponse.json()) as Record<string, unknown>;
+    assert.equal(authBody.status, "ok");
+    assert.equal(authBody.version, APP_VERSION);
+    assert.equal(authBody.stateVersion, null);
+    assert.equal(authBody.filesOk, true);
+    assert.ok(Number.isFinite(authBody.serverNowMs));
+    assert.ok(Number.isFinite(authBody.uptime));
+    assert.ok(typeof authBody.port === "number");
+    assert.ok(authBody.obs && typeof authBody.obs === "object");
   } finally {
     await harness.stop();
   }
@@ -167,7 +183,10 @@ test("logs aceitam filtros e exportação autenticada", async () => {
 test("health expõe OBS e a cena falha de forma isolada quando está desativado", async () => {
   const harness = await startApp();
   try {
-    const health = await (await fetch(`${harness.baseUrl}/api/health`)).json() as {
+    const token = await login(harness.baseUrl);
+    const health = await (await fetch(`${harness.baseUrl}/api/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json() as {
       obs: {
         enabled: boolean;
         connected: boolean;
@@ -180,7 +199,6 @@ test("health expõe OBS e a cena falha de forma isolada quando está desativado"
     assert.equal(health.obs.previewProjector.monitorIndex, 1);
     assert.equal(health.obs.previewProjectorOpen, null);
 
-    const token = await login(harness.baseUrl);
     const response = await fetch(`${harness.baseUrl}/api/obs/scene`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -198,7 +216,7 @@ test("health expõe OBS e a cena falha de forma isolada quando está desativado"
 });
 
 test("configuração OBS pode ser alterada e testada pela webapp", async () => {
-  const harness = await startApp();
+  const harness = await startApp({ local: true });
   try {
     const token = await login(harness.baseUrl);
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
@@ -686,10 +704,337 @@ test("entrega sw.js e responde a ping sem autenticação", async () => {
     assert.match(swRes.headers.get("content-type") || "", /javascript/);
     const swBody = await swRes.text();
     assert.ok(swBody.includes(`matchday-shell-v${APP_VERSION}`));
+    assert.ok(swBody.includes('const ASSETS = ["/"];'));
+    assert.ok(swBody.includes('if (event.request.method !== "GET") return;'));
+    assert.ok(swBody.includes("event.waitUntil("));
 
     const pingRes = await fetch(`${harness.baseUrl}/api/ping`);
     assert.equal(pingRes.status, 204);
   } finally {
+    await harness.stop();
+  }
+});
+
+test("OBS settings: clientes remotos não podem alterar host/backupHost/port/executablePath mas podem atualizar cenas e rótulos", async () => {
+  const harness = await startApp({ local: false });
+  try {
+    const token = await login(harness.baseUrl);
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+
+    for (const payload of [
+      { host: "192.168.1.99" },
+      { backupHost: "192.168.1.100" },
+      { port: 4456 },
+      { executablePath: "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe" },
+    ]) {
+      const blocked = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      assert.equal(blocked.status, 403);
+    }
+
+    const allowed = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        host: "127.0.0.1",
+        backupHost: "",
+        port: 4455,
+        executablePath: "",
+        scenes: { matchscore: "Scoreboard Main" },
+        sceneLabels: { matchscore: "Main" },
+      }),
+    });
+    assert.equal(allowed.status, 200);
+    const body = await allowed.json() as { settings: { scenes: Record<string, string>; sceneLabels: Record<string, string> } };
+    assert.equal(body.settings.scenes.matchscore, "Scoreboard Main");
+    assert.equal(body.settings.sceneLabels.matchscore, "Main");
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("OBS settings: valida executablePath e host/backupHost e limpa password ao mudar destino", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const token = await login(harness.baseUrl);
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+
+    for (const badPath of [
+      "//attacker/share/obs64.exe",
+      "/\\attacker/share/obs64.exe",
+      "\\\\attacker\\share\\obs64.exe",
+      "\\\\?\\C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe",
+      "\\\\.\\C:\\obs64.exe",
+      "C:\\Program Files\\..\\obs64.exe",
+      "C:\\Windows\\System32\\cmd.exe",
+      "obs64.exe",
+    ]) {
+      const res = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ executablePath: badPath }),
+      });
+      assert.equal(res.status, 400, `expected 400 for executablePath=${badPath}`);
+    }
+
+    const validPath = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ executablePath: "C:/Program Files/obs-studio/bin/64bit/obs64.exe" }),
+    });
+    assert.equal(validPath.status, 200);
+    const validPathBody = await validPath.json() as { settings: { executablePath: string } };
+    assert.equal(validPathBody.settings.executablePath, "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe");
+
+    for (const badHost of [
+      "127.0.0.1:4455",
+      "ws://127.0.0.1",
+      "127.0.0.1/path",
+      "user@127.0.0.1",
+      "127.0.0.1?q=1",
+      "127.0.0.1#frag",
+      "bad host",
+      "999.999.999.999",
+    ]) {
+      const res = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ host: badHost }),
+      });
+      assert.equal(res.status, 400, `expected 400 for host=${badHost}`);
+
+      const backupRes = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ backupHost: badHost }),
+      });
+      assert.equal(backupRes.status, 400, `expected 400 for backupHost=${badHost}`);
+    }
+
+    // Save initial host + password
+    const initial = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ host: "obs-pc.local", backupHost: "::1", port: 4455, password: "secret" }),
+    });
+    assert.equal(initial.status, 200);
+    assert.equal(((await initial.json()) as { settings: { passwordSet: boolean } }).settings.passwordSet, true);
+
+    // Changing host without a new password clears the stored password
+    const changedHost = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ host: "192.168.1.50", password: "" }),
+    });
+    assert.equal(changedHost.status, 200);
+    assert.equal(((await changedHost.json()) as { settings: { passwordSet: boolean } }).settings.passwordSet, false);
+    const persistedCleared = JSON.parse(readFileSync(join(harness.dir, "config.json"), "utf8")) as {
+      obs: { password: string };
+    };
+    assert.equal(persistedCleared.obs.password, "");
+
+    // Changing port WITH a new non-empty password saves the new password
+    const changedPortWithPass = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ port: 4457, password: "new-secret" }),
+    });
+    assert.equal(changedPortWithPass.status, 200);
+    assert.equal(((await changedPortWithPass.json()) as { settings: { passwordSet: boolean } }).settings.passwordSet, true);
+    const persistedNew = JSON.parse(readFileSync(join(harness.dir, "config.json"), "utf8")) as {
+      obs: { password: string };
+    };
+    assert.equal(persistedNew.obs.password, "new-secret");
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("rate limit impede bypass de lockout após resetAt, aplica backoff exponencial e limita tamanho do mapa", async () => {
+  const harness = await startApp();
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    // 1 failure at T=0, then 4 more at T=59_000 -> lockout until T+119_000
+    assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: "000000" }),
+    })).status, 401);
+
+    now += 59_000;
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: "000000" }),
+      })).status, 401);
+    }
+
+    // Past original resetAt (T+60_000), must STILL be locked (429)
+    now += 2_000;
+    assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: PIN }),
+    })).status, 429);
+
+    // Wait out 1st lockout (60s total from T+59_000 -> T+119_000)
+    now += 58_001;
+    // Trigger 2nd lockout with 5 more failures -> 2x backoff (120s)
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: "000000" }),
+      })).status, 401);
+    }
+    now += 61_000;
+    assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: PIN }),
+    })).status, 429);
+
+    now += 60_000;
+    assert.equal((await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: PIN }),
+    })).status, 200);
+
+    // Map size cap (<= 1000)
+    const internals = harness.app as unknown as {
+      authAttempts: Map<string, unknown>;
+      setAuthAttempt: (key: string, attempt: unknown, nowMs: number) => void;
+    };
+    for (let i = 0; i < 1_050; i += 1) {
+      internals.setAuthAttempt(`10.0.${Math.floor(i / 256)}.${i % 256}`, {
+        count: 1,
+        resetAt: now + 60_000,
+        lockedUntil: 0,
+        lockouts: 0,
+        backoffUntil: 0,
+      }, now);
+    }
+    assert.ok(internals.authAttempts.size <= 1_000);
+  } finally {
+    Date.now = originalNow;
+    await harness.stop();
+  }
+});
+
+test("CSP inclui hash SHA-256 do script inline e HTML suporta gzip e ETag 304", async () => {
+  const harness = await startApp();
+  try {
+    const plainRes = await fetch(`${harness.baseUrl}/`, {
+      headers: { "Accept-Encoding": "identity" },
+    });
+    assert.equal(plainRes.status, 200);
+    const csp = plainRes.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /base-uri 'none'/);
+    assert.match(csp, /form-action 'self'/);
+
+    const etag = plainRes.headers.get("etag");
+    assert.ok(etag && etag.startsWith(`W/"${APP_VERSION}-`));
+    assert.equal(plainRes.headers.get("vary"), "Accept-Encoding");
+    const htmlText = await plainRes.text();
+    assert.ok(htmlText.includes("<!doctype html>") || htmlText.includes("<!DOCTYPE html>"));
+
+    const notModified = await fetch(`${harness.baseUrl}/index.html`, {
+      headers: { "If-None-Match": etag! },
+    });
+    assert.equal(notModified.status, 304);
+    assert.equal(await notModified.text(), "");
+
+    const gzipRes = await fetch(`${harness.baseUrl}/`, {
+      headers: { "Accept-Encoding": "gzip, deflate" },
+    });
+    assert.equal(gzipRes.status, 200);
+    assert.equal(gzipRes.headers.get("content-encoding"), "gzip");
+    assert.equal(gzipRes.headers.get("etag"), etag);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("rejeita Content-Type não-JSON, pedidos cross-site e isola SyntaxError interno", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const badCt = await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ pin: PIN }),
+    });
+    assert.equal(badCt.status, 415);
+
+    const missingCt = await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      body: JSON.stringify({ pin: PIN }),
+    });
+    assert.equal(missingCt.status, 415);
+
+    const crossOrigin = await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+      body: JSON.stringify({ pin: PIN }),
+    });
+    assert.equal(crossOrigin.status, 403);
+
+    const crossSite = await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site" },
+      body: JSON.stringify({ pin: PIN }),
+    });
+    assert.equal(crossSite.status, 403);
+
+    const badJson = await fetch(`${harness.baseUrl}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    assert.equal(badJson.status, 400);
+
+    // Corrupt config.json on disk -> saveObsConfig throws SyntaxError -> must be 500, not 400
+    const token = await login(harness.baseUrl);
+    writeFileSync(join(harness.dir, "config.json"), "{corrupt-json", "utf8");
+    const corruptConfigRes = await fetch(`${harness.baseUrl}/api/obs/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(corruptConfigRes.status, 500);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("SSE limita número máximo de subscritores ativos", async () => {
+  const harness = await startApp({ local: true });
+  const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+  try {
+    const token = await login(harness.baseUrl);
+    for (let i = 0; i < 32; i += 1) {
+      const res = await fetch(`${harness.baseUrl}/api/stream?token=${encodeURIComponent(token)}`);
+      assert.equal(res.status, 200);
+      const reader = res.body!.getReader();
+      await reader.read();
+      readers.push(reader);
+    }
+    const overflow = await fetch(`${harness.baseUrl}/api/stream?token=${encodeURIComponent(token)}`);
+    assert.equal(overflow.status, 503);
+  } finally {
+    for (const reader of readers) {
+      await reader.cancel().catch(() => {});
+    }
     await harness.stop();
   }
 });

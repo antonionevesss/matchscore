@@ -1,9 +1,11 @@
 import type { Server } from "bun";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isIP } from "node:net";
+import { join, win32 } from "node:path";
 import { createInitialState, currentClockSeconds, MATCHDAY_PERIOD_MAX_SECONDS, normalizeTeamName, type MatchdayState } from "./domain/matchday";
 import { applyCommand, isMatchdayCommandAction, type MatchdayCommandAction } from "./commands";
-import { verifyAccessPassword, verifyToken, signToken, type TokenVerification } from "./auth";
+import { verifyAccessPasswordAsync, verifyToken, signToken, type TokenVerification } from "./auth";
 import { MatchdayStore, ConflictError } from "./store";
 import { TxtWriter } from "./writer";
 import { DEFAULT_OBS_CONFIG, isValidObsSceneKey, normalizeObsConfig, saveObsConfig, type AppConfig, type ObsConfig } from "./config";
@@ -27,10 +29,32 @@ function loadUiHtml(): string {
   return readFileSync(join(import.meta.dir, "ui", "index.html"), "utf8");
 }
 
+function computeInlineScriptHashes(html: string): string[] {
+  const hashes: string[] = [];
+  const scriptPattern = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptPattern.exec(html)) !== null) {
+    const attrs = match[1] ?? "";
+    const body = match[2] ?? "";
+    if (/\bsrc\s*=/i.test(attrs) || body.length === 0) continue;
+    const digest = createHash("sha256").update(body, "utf8").digest("base64");
+    hashes.push(`'sha256-${digest}'`);
+  }
+  return hashes;
+}
+
 const UI_HTML = loadUiHtml();
+const UI_HTML_BYTES = new TextEncoder().encode(UI_HTML);
+const UI_HTML_GZIP = Bun.gzipSync(UI_HTML_BYTES);
+const UI_HTML_ETAG = `W/"${APP_VERSION}-${createHash("sha256").update(UI_HTML_BYTES).digest("hex").slice(0, 16)}"`;
+const INLINE_SCRIPT_HASHES = computeInlineScriptHashes(UI_HTML);
+const SCRIPT_SRC_DIRECTIVE = INLINE_SCRIPT_HASHES.length > 0 ? INLINE_SCRIPT_HASHES.join(" ") : "'none'";
+const CONTENT_SECURITY_POLICY =
+  `default-src 'self'; script-src ${SCRIPT_SRC_DIRECTIVE}; style-src 'unsafe-inline'; font-src data: 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+
 const SW_SCRIPT = `
 const CACHE_NAME = "matchday-shell-v${APP_VERSION}";
-const ASSETS = ["/", "/index.html"];
+const ASSETS = ["/"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -49,6 +73,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
     event.respondWith(
@@ -56,7 +81,9 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok) {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            event.waitUntil(
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {})
+            );
           }
           return response;
         })
@@ -74,7 +101,7 @@ self.addEventListener("fetch", (event) => {
 
 const SECURITY_RESPONSE_HEADERS = {
   "Cache-Control": "no-store",
-  "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "Content-Security-Policy": CONTENT_SECURITY_POLICY,
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -119,15 +146,21 @@ class HttpError extends Error {
 // The route also disables that timeout, but a frequent application heartbeat
 // lets the browser watchdog distinguish a healthy quiet match from a dead link.
 const SSE_HEARTBEAT_MS = 5_000;
+const SSE_HIGH_WATER_MARK = 16;
+const MAX_SSE_SUBSCRIBERS = 32;
 const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 const MAX_AUTH_ATTEMPTS = 5;
 const AUTH_WINDOW_MS = 60_000;
 const AUTH_LOCK_MS = 60_000;
+const MAX_AUTH_LOCK_MS = 15 * 60_000;
+const MAX_AUTH_ATTEMPTS_ENTRIES = 1_000;
 const SSE_ENCODER = new TextEncoder();
 interface AuthAttempt {
   count: number;
   resetAt: number;
   lockedUntil: number;
+  lockouts: number;
+  backoffUntil: number;
 }
 
 export class MatchdayServer {
@@ -214,6 +247,7 @@ export class MatchdayServer {
     if (!state) return;
     const currentSeconds = currentClockSeconds(state, nowMs);
     const clockChanged = this.lastTickClockSeconds !== currentSeconds;
+    if (!clockChanged && this.writer.lastError === null && this.writer.lastWriteAt !== null) return;
 
     this.writer.writeState(state, nowMs, false);
 
@@ -230,7 +264,7 @@ export class MatchdayServer {
     this.heartbeatTimer = null;
     if (this.authCleanupTimer) clearInterval(this.authCleanupTimer);
     this.authCleanupTimer = null;
-    for (const controller of [...this.subscribers]) {
+    for (const controller of this.subscribers) {
       try {
         controller.close();
       } catch {
@@ -282,7 +316,7 @@ export class MatchdayServer {
     };
   }
 
-  private updateObsSettings(body: unknown): Record<string, unknown> {
+  private updateObsSettings(body: unknown, isLocal: boolean): Record<string, unknown> {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new HttpError(400, "Invalid OBS configuration.");
     }
@@ -290,22 +324,64 @@ export class MatchdayServer {
     if (source.enabled !== undefined && typeof source.enabled !== "boolean") {
       throw new HttpError(400, "OBS enabled must be a boolean.");
     }
-    if (source.host !== undefined && (typeof source.host !== "string" || !source.host.trim())) {
-      throw new HttpError(400, "OBS host is required.");
+    let validatedHost: string | undefined;
+    if (source.host !== undefined) {
+      if (typeof source.host !== "string" || !source.host.trim()) {
+        throw new HttpError(400, "OBS host is required.");
+      }
+      validatedHost = source.host.trim();
+      if (!isValidObsHost(validatedHost)) {
+        throw new HttpError(400, "OBS host must be a valid IP address or hostname.");
+      }
     }
-    if (source.backupHost !== undefined && typeof source.backupHost !== "string") {
-      throw new HttpError(400, "OBS backupHost is invalid.");
+    let validatedBackupHost: string | undefined;
+    if (source.backupHost !== undefined) {
+      if (typeof source.backupHost !== "string") {
+        throw new HttpError(400, "OBS backupHost is invalid.");
+      }
+      validatedBackupHost = source.backupHost.trim();
+      if (validatedBackupHost.length > 0 && !isValidObsHost(validatedBackupHost)) {
+        throw new HttpError(400, "OBS backupHost must be a valid IP address or hostname.");
+      }
     }
-    if (source.port !== undefined && (!Number.isInteger(Number(source.port)) || Number(source.port) < 1 || Number(source.port) > 65535)) {
-      throw new HttpError(400, "OBS port is invalid.");
+    let validatedPort: number | undefined;
+    if (source.port !== undefined) {
+      const parsedPort = typeof source.port === "number"
+        ? source.port
+        : typeof source.port === "string" && source.port.trim() !== ""
+          ? Number(source.port)
+          : NaN;
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        throw new HttpError(400, "OBS port is invalid.");
+      }
+      validatedPort = parsedPort;
     }
     if (source.password !== undefined && typeof source.password !== "string") {
       throw new HttpError(400, "OBS password is invalid.");
     }
-    if (source.executablePath !== undefined && typeof source.executablePath !== "string") {
-      throw new HttpError(400, "OBS executable path is invalid.");
+    let validatedExecutablePath: string | undefined;
+    if (source.executablePath !== undefined) {
+      if (typeof source.executablePath !== "string") {
+        throw new HttpError(400, "OBS executable path is invalid.");
+      }
+      validatedExecutablePath = validateObsExecutablePath(source.executablePath);
     }
     const current = this.obsConfig();
+    const nextHost = validatedHost ?? current.host;
+    const nextBackupHost = validatedBackupHost ?? (current.backupHost ?? "");
+    const nextPort = validatedPort ?? current.port;
+    const nextExecutablePath = validatedExecutablePath ?? (current.executablePath ?? "");
+    const connectionTargetChanged =
+      nextHost !== current.host ||
+      nextBackupHost !== (current.backupHost ?? "") ||
+      nextPort !== current.port;
+    const executablePathChanged = nextExecutablePath !== (current.executablePath ?? "");
+    if (!isLocal && (connectionTargetChanged || executablePathChanged)) {
+      throw new HttpError(
+        403,
+        "Changing OBS host, backupHost, port, or executablePath is only allowed on the host computer (127.0.0.1).",
+      );
+    }
     const projectorPatch = source.previewProjector;
     if (
       projectorPatch !== undefined &&
@@ -371,14 +447,21 @@ export class MatchdayServer {
         throw new HttpError(400, `The OBS scene label '${key}' is invalid.`);
       }
     }
+    // Clear stored password whenever host/backupHost/port changes unless a new
+    // non-empty password is supplied in the same request.
+    const nextPassword =
+      typeof source.password === "string" && source.password.length > 0
+        ? source.password
+        : connectionTargetChanged
+          ? ""
+          : current.password;
     const next = normalizeObsConfig({
       enabled: source.enabled,
-      host: source.host,
-      backupHost: source.backupHost,
-      port: source.port,
-      executablePath: typeof source.executablePath === "string" ? source.executablePath : current.executablePath,
-      // Campo vazio mantém a palavra-passe atual; permite editar o resto sem a expor.
-      password: typeof source.password === "string" && source.password.length > 0 ? source.password : current.password,
+      host: nextHost,
+      backupHost: nextBackupHost,
+      port: nextPort,
+      executablePath: nextExecutablePath,
+      password: nextPassword,
       scenes,
       sceneLabels,
       previewProjector,
@@ -394,8 +477,11 @@ export class MatchdayServer {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
-      if (path === "/" || path === "/index.html") {
-        return htmlResponse(UI_HTML);
+      if (isMutatingMethod(request.method)) {
+        assertSameOriginRequest(request, url);
+      }
+      if ((path === "/" || path === "/index.html") && (request.method === "GET" || request.method === "HEAD")) {
+        return htmlResponse(request);
       }
       if (path === "/sw.js" && (request.method === "GET" || request.method === "HEAD")) {
         return serviceWorkerResponse(SW_SCRIPT);
@@ -432,7 +518,10 @@ export class MatchdayServer {
       }
       if (path === "/api/obs/settings" && request.method === "PUT") {
         this.requireAuth(request, url);
-        return jsonResponse({ settings: this.updateObsSettings(await jsonObject(request)), obs: this.obs.status() });
+        return jsonResponse({
+          settings: this.updateObsSettings(await jsonObject(request), this.localCheck(request, server)),
+          obs: this.obs.status(),
+        });
       }
       if (path === "/api/obs/test" && request.method === "POST") {
         this.requireAuth(request, url);
@@ -528,7 +617,10 @@ export class MatchdayServer {
         return jsonResponse(this.handleSetup(body));
       }
       if (path === "/api/health" && request.method === "GET") {
-        return jsonResponse(await this.health());
+        if (this.isAuthenticated(request)) {
+          return jsonResponse(await this.health());
+        }
+        return jsonResponse(this.minimalHealth());
       }
       return jsonResponse({ error: "Not found." }, 404);
     } catch (error) {
@@ -540,9 +632,6 @@ export class MatchdayServer {
           { error: "The match state changed on another device.", snapshot: this.snapshot() },
           409,
         );
-      }
-      if (error instanceof SyntaxError) {
-        return jsonResponse({ error: "Invalid JSON body." }, 400);
       }
       console.error(`[api] ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
       return jsonResponse({ error: "Internal error." }, 500);
@@ -677,6 +766,21 @@ export class MatchdayServer {
     }
   }
 
+  private minimalHealth(): { status: "ok" | "degraded"; version: string } {
+    const filesOk = this.writer.lastError === null;
+    const obs = this.obs.status();
+    return {
+      status: filesOk && (!obs.enabled || obs.connected) ? "ok" : "degraded",
+      version: APP_VERSION,
+    };
+  }
+
+  private isAuthenticated(request: Request): boolean {
+    const token = bearerToken(request);
+    if (!token) return false;
+    return verifyToken(token, this.config.tokenSecret).ok;
+  }
+
   private requireAuth(request: Request, url: URL, allowQueryToken = false): void {
     const token = bearerToken(request) ?? (allowQueryToken ? url.searchParams.get("token") : null);
     if (!token) throw new HttpError(401, "Authentication required.");
@@ -686,38 +790,60 @@ export class MatchdayServer {
     }
   }
 
-  private cleanupAuthAttempts(): void {
-    const now = Date.now();
+  private cleanupAuthAttempts(now = Date.now()): void {
     for (const [attemptKey, attempt] of this.authAttempts) {
-      if (attempt.resetAt <= now && attempt.lockedUntil <= now) this.authAttempts.delete(attemptKey);
+      if (attempt.resetAt <= now && attempt.lockedUntil <= now && attempt.backoffUntil <= now) {
+        this.authAttempts.delete(attemptKey);
+      }
     }
   }
 
+  private setAuthAttempt(key: string, attempt: AuthAttempt, now: number): void {
+    if (!this.authAttempts.has(key) && this.authAttempts.size >= MAX_AUTH_ATTEMPTS_ENTRIES) {
+      this.cleanupAuthAttempts(now);
+      while (this.authAttempts.size >= MAX_AUTH_ATTEMPTS_ENTRIES) {
+        const oldestKey = this.authAttempts.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.authAttempts.delete(oldestKey);
+      }
+    }
+    this.authAttempts.set(key, attempt);
+  }
+
   private async auth(request: Request, server: BunServer): Promise<Response> {
+    const body = await jsonObject(request);
     const key = requestKey(request, server);
     const now = Date.now();
-    this.cleanupAuthAttempts();
+    this.cleanupAuthAttempts(now);
     const stored = this.authAttempts.get(key);
-    const attempt = stored && stored.resetAt > now ? stored : undefined;
+    const attempt = stored && (stored.resetAt > now || stored.lockedUntil > now || stored.backoffUntil > now)
+      ? stored
+      : undefined;
     if (attempt && attempt.lockedUntil > now) {
       const seconds = Math.ceil((attempt.lockedUntil - now) / 1000);
       return jsonResponse({ error: `Too many attempts. Try again in ${seconds}s.` }, 429);
     }
-    let pin: unknown;
-    try {
-      const body = (await request.json()) as { pin?: unknown };
-      pin = body.pin;
-    } catch {
-      return jsonResponse({ error: "Invalid JSON body." }, 400);
-    }
-    if (typeof pin !== "string" || !verifyAccessPassword(pin, this.config.accessPinHash)) {
-      const current = attempt ?? { count: 0, resetAt: now + AUTH_WINDOW_MS, lockedUntil: 0 };
+    const pin = body.pin;
+    if (typeof pin !== "string" || !(await verifyAccessPasswordAsync(pin, this.config.accessPinHash))) {
+      const current: AuthAttempt = attempt
+        ? {
+            count: attempt.resetAt > now ? attempt.count : 0,
+            resetAt: attempt.resetAt > now ? attempt.resetAt : now + AUTH_WINDOW_MS,
+            lockedUntil: attempt.lockedUntil,
+            lockouts: attempt.backoffUntil > now ? attempt.lockouts : 0,
+            backoffUntil: attempt.backoffUntil,
+          }
+        : { count: 0, resetAt: now + AUTH_WINDOW_MS, lockedUntil: 0, lockouts: 0, backoffUntil: 0 };
       current.count += 1;
       if (current.count >= MAX_AUTH_ATTEMPTS) {
-        current.lockedUntil = now + AUTH_LOCK_MS;
+        current.lockouts += 1;
+        const lockDuration = Math.min(AUTH_LOCK_MS * (2 ** (current.lockouts - 1)), MAX_AUTH_LOCK_MS);
+        current.lockedUntil = now + lockDuration;
+        current.resetAt = Math.max(current.resetAt, current.lockedUntil);
+        current.backoffUntil = current.lockedUntil + Math.max(AUTH_WINDOW_MS * 2, lockDuration);
         current.count = 0;
       }
-      this.authAttempts.set(key, current);
+      this.setAuthAttempt(key, current, now);
       return jsonResponse({ error: "Incorrect PIN." }, 401);
     }
     this.authAttempts.delete(key);
@@ -726,6 +852,9 @@ export class MatchdayServer {
   }
 
   private streamResponse(): Response {
+    if (this.subscribers.size >= MAX_SSE_SUBSCRIBERS) {
+      throw new HttpError(503, "Too many active event streams.");
+    }
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
     return new Response(
       new ReadableStream<Uint8Array>({
@@ -740,7 +869,7 @@ export class MatchdayServer {
           if (streamController) this.subscribers.delete(streamController);
           streamController = null;
         },
-      }, { highWaterMark: 64 }),
+      }, { highWaterMark: SSE_HIGH_WATER_MARK }),
       {
         headers: {
           ...SECURITY_RESPONSE_HEADERS,
@@ -754,12 +883,13 @@ export class MatchdayServer {
   }
 
   private broadcast(snapshot: MatchdaySnapshot): void {
+    if (this.subscribers.size === 0) return;
     const payload = SSE_ENCODER.encode(`event: state\ndata: ${JSON.stringify(snapshot)}\n\n`);
     this.sendToSubscribers(payload);
   }
 
   private sendToSubscribers(payload: Uint8Array): void {
-    for (const controller of [...this.subscribers]) {
+    for (const controller of this.subscribers) {
       try {
         // Do not let a suspended/slow browser grow an unbounded stream queue.
         // EventSource reconnects automatically and receives a fresh snapshot.
@@ -776,6 +906,7 @@ export class MatchdayServer {
   }
 
   private sendHeartbeat(): void {
+    if (this.subscribers.size === 0) return;
     this.sendToSubscribers(
       SSE_ENCODER.encode(`event: heartbeat\ndata: ${JSON.stringify({ serverNowMs: Date.now() })}\n\n`),
     );
@@ -826,11 +957,98 @@ function textResponse(body: string, headers: Record<string, string> = {}): Respo
 }
 
 async function jsonObject(request: Request): Promise<Record<string, unknown>> {
-  const body: unknown = await request.json();
+  assertJsonContentType(request);
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new HttpError(400, "Invalid JSON body.");
+    }
+    throw error;
+  }
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "The JSON body must be an object.");
   }
   return body as Record<string, unknown>;
+}
+
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function isMutatingMethod(method: string): boolean {
+  return MUTATING_METHODS.has(method.toUpperCase());
+}
+
+function assertSameOriginRequest(request: Request, url: URL): void {
+  const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    throw new HttpError(403, "Cross-site requests are not allowed.");
+  }
+  const origin = request.headers.get("origin")?.trim();
+  if (!origin) return;
+  if (origin === "null") {
+    throw new HttpError(403, "Cross-origin requests are not allowed.");
+  }
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    throw new HttpError(403, "Cross-origin requests are not allowed.");
+  }
+  if (parsedOrigin.origin !== url.origin) {
+    throw new HttpError(403, "Cross-origin requests are not allowed.");
+  }
+}
+
+function assertJsonContentType(request: Request): void {
+  const contentType = request.headers.get("content-type") ?? "";
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "application/json") {
+    throw new HttpError(415, "Content-Type must be application/json.");
+  }
+}
+
+const RFC1123_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const ALLOWED_OBS_EXECUTABLES = new Set(["obs64.exe", "obs.exe"]);
+
+function isValidObsHost(value: string): boolean {
+  if (!value || value.length > 253) return false;
+  if (/[\s/?@#]/.test(value)) return false;
+  if (isIP(value) !== 0) return true;
+  if (value.includes(":")) return false;
+  const labels = value.split(".");
+  if (labels.some((label) => !RFC1123_LABEL_PATTERN.test(label))) return false;
+  // Reject all-numeric final labels (e.g. malformed IPv4 like 999.999.999.999).
+  if (/^\d+$/.test(labels[labels.length - 1] ?? "")) return false;
+  return true;
+}
+
+function validateObsExecutablePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/[\0\r\n]/.test(trimmed)) {
+    throw new HttpError(400, "OBS executable path is invalid.");
+  }
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("/")) {
+    throw new HttpError(400, "OBS executable path must be a local Windows path.");
+  }
+  const rawSegments = trimmed.split(/[\\/]+/);
+  if (rawSegments.some((segment) => segment === "..")) {
+    throw new HttpError(400, "OBS executable path cannot contain '..' segments.");
+  }
+  const normalized = win32.normalize(trimmed.replace(/\//g, "\\"));
+  if (
+    !/^[A-Za-z]:\\/.test(normalized) ||
+    normalized.startsWith("\\\\") ||
+    normalized.startsWith("/")
+  ) {
+    throw new HttpError(400, "OBS executable path must start with a local drive letter.");
+  }
+  const base = win32.basename(normalized).toLowerCase();
+  if (!ALLOWED_OBS_EXECUTABLES.has(base)) {
+    throw new HttpError(400, "OBS executable path must point to obs64.exe or obs.exe.");
+  }
+  return normalized;
 }
 
 function parseLogFilters(url: URL): Pick<LogQuery, "category" | "level" | "query"> {
@@ -853,14 +1071,61 @@ function parseLogFilters(url: URL): Pick<LogQuery, "category" | "level" | "query
   };
 }
 
-function htmlResponse(body: string): Response {
-  return new Response(body, {
+function stripWeakPrefix(etag: string): string {
+  return etag.startsWith("W/") ? etag.slice(2) : etag;
+}
+
+function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  const target = stripWeakPrefix(etag.trim());
+  for (const rawCandidate of header.split(",")) {
+    const candidate = rawCandidate.trim();
+    if (candidate === "*") return true;
+    if (stripWeakPrefix(candidate) === target) return true;
+  }
+  return false;
+}
+
+function acceptsGzip(request: Request): boolean {
+  const header = request.headers.get("accept-encoding");
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const [rawEncoding, ...params] = part.trim().toLowerCase().split(";");
+    if (rawEncoding?.trim() !== "gzip") continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, val] = param.trim().split("=");
+      if (key?.trim() === "q" && val !== undefined) {
+        const parsed = Number(val.trim());
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+function htmlResponse(request: Request): Response {
+  const baseHeaders: Record<string, string> = {
+    ...SECURITY_RESPONSE_HEADERS,
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-cache",
+    ETag: UI_HTML_ETAG,
+    Vary: "Accept-Encoding",
+  };
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), UI_HTML_ETAG)) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+  const useGzip = acceptsGzip(request);
+  const body = useGzip ? UI_HTML_GZIP : UI_HTML_BYTES;
+  const headers: Record<string, string> = {
+    ...baseHeaders,
+    "Content-Length": String(body.byteLength),
+    ...(useGzip ? { "Content-Encoding": "gzip" } : {}),
+  };
+  return new Response(request.method === "HEAD" ? null : body, {
     status: 200,
-    headers: {
-      ...SECURITY_RESPONSE_HEADERS,
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-cache",
-    },
+    headers,
   });
 }
 
