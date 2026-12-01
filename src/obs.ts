@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_OBS_CONFIG, normalizeObsConfig, type ObsConfig } from "./config";
 import type { AppLogEvent } from "./log";
-import { detectObsProcessState, type ObsProcessState } from "./obs-launcher";
-import { detectObsPreviewProjectors } from "./windows-projector";
+import { type ObsProcessState } from "./obs-launcher";
+import { inspectObsDesktopState, type ObsDesktopSnapshot } from "./windows-projector";
 
 export type ObsSceneKey = string;
 export interface PreviewProjectorResult {
@@ -99,10 +99,36 @@ export function isLocalObsHost(host: string): boolean {
 
 function obsWebSocketUrl(host: string, port: number): string {
   const normalized = String(host || "").trim();
-  const authority = normalized.includes(":") && !normalized.startsWith("[")
-    ? `[${normalized}]`
-    : normalized;
-  return `ws://${authority}:${port}`;
+  if (!normalized || /[\s/?#@\\]/.test(normalized)) {
+    throw new Error(`Invalid OBS WebSocket host: ${normalized || "(empty)"}`);
+  }
+
+  let authority: string;
+  if (normalized.startsWith("[") || normalized.endsWith("]")) {
+    if (!normalized.startsWith("[") || !normalized.endsWith("]")) {
+      throw new Error(`Invalid OBS WebSocket host: ${normalized}`);
+    }
+    const inner = normalized.slice(1, -1);
+    if (!inner || !/^[0-9a-fA-F:.]+$/.test(inner) || !inner.includes(":")) {
+      throw new Error(`Invalid OBS WebSocket host: ${normalized}`);
+    }
+    authority = normalized;
+  } else if (normalized.includes(":")) {
+    const colonCount = (normalized.match(/:/g) ?? []).length;
+    if (colonCount < 2 || !/^[0-9a-fA-F:.]+$/.test(normalized)) {
+      throw new Error(`Invalid OBS WebSocket host: ${normalized}`);
+    }
+    authority = `[${normalized}]`;
+  } else {
+    if (!/^[A-Za-z0-9.-]+$/.test(normalized)) {
+      throw new Error(`Invalid OBS WebSocket host: ${normalized}`);
+    }
+    authority = normalized;
+  }
+
+  const url = `ws://${authority}:${port}`;
+  new URL(url);
+  return url;
 }
 
 export class ObsWebSocketClient {
@@ -144,11 +170,16 @@ export class ObsWebSocketClient {
   private readonly reconnectDelaysMs: readonly number[];
   private readonly autoProjectorRetryDelaysMs: readonly number[];
   private processRefresh: Promise<ObsProcessState> | null = null;
+  private projectorRefresh: Promise<boolean | null> | null = null;
+  private lastDesktopProbeAt = 0;
+  private lastDesktopProbe: ObsDesktopSnapshot | null = null;
 
   constructor(config?: ObsConfig, options: ObsWebSocketClientOptions = {}) {
     this.config = normalizeObsConfig(config ?? DEFAULT_OBS_CONFIG);
-    this.detectProjectors = options.detectPreviewProjectors ?? detectObsPreviewProjectors;
-    this.detectProcessAsync = options.detectObsProcessStateAsync ?? (() => Promise.resolve(detectObsProcessState()));
+    this.detectProjectors = options.detectPreviewProjectors
+      ?? (() => Promise.resolve(this.probeDesktopSnapshot().previewProjectorCount));
+    this.detectProcessAsync = options.detectObsProcessStateAsync
+      ?? (() => Promise.resolve(this.probeDesktopSnapshot().processState));
     this.onLog = options.onLog ?? (() => {});
     this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
     this.connectionTimeoutMs = Math.max(1, options.connectionTimeoutMs ?? CONNECTION_TIMEOUT_MS);
@@ -171,6 +202,8 @@ export class ObsWebSocketClient {
     this.processState = "unknown";
     this.processLastCheckedAt = null;
     this.lastProcessCheckAt = 0;
+    this.lastDesktopProbeAt = 0;
+    this.lastDesktopProbe = null;
     this.reconnectAttempt = 0;
     this.start();
   }
@@ -205,6 +238,8 @@ export class ObsWebSocketClient {
     this.socket = null;
     this.clearLiveConnectionState();
     this.resetProjectorTracking();
+    this.lastDesktopProbeAt = 0;
+    this.lastDesktopProbe = null;
     if (socket) this.detachAndCloseSocket(socket);
   }
 
@@ -250,19 +285,19 @@ export class ObsWebSocketClient {
       this.processLastCheckedAt = new Date().toISOString();
       return this.processState;
     }
+    if (this.processRefresh) return this.processRefresh;
     const now = Date.now();
-    if (this.processState !== "unknown" && now - this.lastProcessCheckAt < 3_000) {
+    if (this.lastProcessCheckAt > 0 && now - this.lastProcessCheckAt < 3_000) {
       return this.processState;
     }
-    if (this.processRefresh) return this.processRefresh;
 
     const refresh = (async (): Promise<ObsProcessState> => {
-      this.lastProcessCheckAt = Date.now();
       try {
         this.processState = await this.detectProcessAsync();
       } catch {
         this.processState = "unknown";
       }
+      this.lastProcessCheckAt = Date.now();
       this.processLastCheckedAt = new Date().toISOString();
       return this.processState;
     })();
@@ -346,43 +381,64 @@ export class ObsWebSocketClient {
       return null;
     }
 
+    if (this.projectorRefresh) return this.projectorRefresh;
     const now = Date.now();
-    if (this.previewProjectorOpen !== null && now - this.lastProjectorCheckAt < 3_000) {
+    if (this.lastProjectorCheckAt > 0 && now - this.lastProjectorCheckAt < 3_000) {
       return this.previewProjectorOpen;
     }
-    this.lastProjectorCheckAt = now;
 
-    let count: number | null;
-    try {
-      count = await this.detectProjectors();
-    } catch (error) {
-      this.previewProjectorCount = null;
+    const refresh = (async (): Promise<boolean | null> => {
+      let count: number | null;
+      try {
+        count = await this.detectProjectors();
+      } catch (error) {
+        this.lastProjectorCheckAt = Date.now();
+        this.previewProjectorCount = null;
+        this.previewProjectorLastCheckedAt = new Date().toISOString();
+        this.previewProjectorOpen = null;
+        this.lastError = `Projector check failed: ${asError(error).message}`;
+        this.log("projector", "warning", this.lastError);
+        return null;
+      }
+      this.lastProjectorCheckAt = Date.now();
+      this.previewProjectorCount = count;
       this.previewProjectorLastCheckedAt = new Date().toISOString();
-      this.previewProjectorOpen = null;
-      this.lastError = `Projector check failed: ${asError(error).message}`;
-      this.log("projector", "warning", this.lastError);
-      return null;
-    }
-    this.previewProjectorCount = count;
-    this.previewProjectorLastCheckedAt = new Date().toISOString();
-    if (count === null) {
-      this.previewProjectorOpen = null;
-      return null;
-    }
-    if (count > 0) {
-      this.previewProjectorRequested = true;
-      this.setDetectedProjectorState(true);
-      return true;
-    }
+      if (count === null) {
+        this.previewProjectorOpen = null;
+        return null;
+      }
+      if (count > 0) {
+        this.previewProjectorRequested = true;
+        this.setDetectedProjectorState(true);
+        return true;
+      }
 
-    if (this.previewProjectorOpening || Date.now() - this.lastPreviewProjectorRequestAt < 3_000) {
-      this.previewProjectorOpen = null;
-      return null;
+      if (this.previewProjectorOpening || Date.now() - this.lastPreviewProjectorRequestAt < 3_000) {
+        this.previewProjectorOpen = null;
+        return null;
+      }
+      this.previewProjectorRequested = false;
+      this.setDetectedProjectorState(false);
+      this.lastPreviewProjectorRequestAt = 0;
+      return false;
+    })();
+    this.projectorRefresh = refresh;
+    try {
+      return await refresh;
+    } finally {
+      if (this.projectorRefresh === refresh) this.projectorRefresh = null;
     }
-    this.previewProjectorRequested = false;
-    this.setDetectedProjectorState(false);
-    this.lastPreviewProjectorRequestAt = 0;
-    return false;
+  }
+
+  private probeDesktopSnapshot(): ObsDesktopSnapshot {
+    const now = Date.now();
+    if (this.lastDesktopProbe && now - this.lastDesktopProbeAt < 3_000) {
+      return this.lastDesktopProbe;
+    }
+    const snapshot = inspectObsDesktopState();
+    this.lastDesktopProbe = snapshot;
+    this.lastDesktopProbeAt = Date.now();
+    return snapshot;
   }
 
 
@@ -396,6 +452,7 @@ export class ObsWebSocketClient {
 
   private async checkConnectionHealth(): Promise<void> {
     if (this.stopped || !this.config.enabled) return;
+    if (this.connecting || this.reconnectTimer) return;
     if (!this.identified || this.socket?.readyState !== WebSocket.OPEN) {
       await this.connectInBackground();
       return;
@@ -424,6 +481,9 @@ export class ObsWebSocketClient {
   }
 
   private connect(): Promise<void> {
+    if (this.stopped || !this.config.enabled) {
+      return Promise.reject(new Error("OBS connection stopped."));
+    }
     if (this.identified && this.socket?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connecting) return this.connecting;
 
@@ -465,14 +525,21 @@ export class ObsWebSocketClient {
     const candidateHosts = this.getCandidateHosts();
 
     const tryCandidate = (index: number): void => {
-      if (settled || this.connectionGeneration !== generation || this.stopped) return;
+      if (settled) return;
+      if (this.connectionGeneration !== generation || this.stopped) {
+        rejectOnce(new Error("OBS connection stopped."));
+        return;
+      }
       const targetHost = candidateHosts[index];
+      let activeSocket: WebSocket | null = null;
 
       const onCandidateFailed = (reason: Error): void => {
         if (settled || this.connectionGeneration !== generation) return;
         clearHandshakeTimer();
-        this.detachAndCloseSocket(activeSocket);
-        if (this.socket === activeSocket) this.socket = null;
+        if (activeSocket) {
+          this.detachAndCloseSocket(activeSocket);
+          if (this.socket === activeSocket) this.socket = null;
+        }
 
         const hasNext = index + 1 < candidateHosts.length;
         if (hasNext) {
@@ -505,11 +572,11 @@ export class ObsWebSocketClient {
         return;
       }
 
-      const activeSocket = socket;
+      activeSocket = socket;
       const isCurrent = (): boolean =>
-        this.connectionGeneration === generation && this.socket === activeSocket;
+        this.connectionGeneration === generation && this.socket === socket;
 
-      this.socket = activeSocket;
+      this.socket = socket;
       this.clearLiveConnectionState();
 
       handshakeTimer = setTimeout(
@@ -518,7 +585,7 @@ export class ObsWebSocketClient {
       );
       handshakeTimer.unref?.();
 
-      activeSocket.onmessage = (event) => {
+      socket.onmessage = (event) => {
         if (!isCurrent()) return;
         let message: ObsMessage;
         try {
@@ -542,7 +609,7 @@ export class ObsWebSocketClient {
             );
           }
           try {
-            activeSocket.send(JSON.stringify({ op: 1, d: identify }));
+            socket.send(JSON.stringify({ op: 1, d: identify }));
           } catch (error) {
             onCandidateFailed(asError(error));
           }
@@ -595,8 +662,8 @@ export class ObsWebSocketClient {
         }
       };
 
-      activeSocket.onerror = () => onCandidateFailed(new Error(`Could not connect to the OBS WebSocket at ${targetHost}.`));
-      activeSocket.onclose = () => {
+      socket.onerror = () => onCandidateFailed(new Error(`Could not connect to the OBS WebSocket at ${targetHost}.`));
+      socket.onclose = () => {
         if (!isCurrent()) return;
         this.socket = null;
         const wasIdentified = this.identified;

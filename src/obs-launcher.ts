@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { visibleWindowsForProcesses } from "./windows-window";
+import { focusWindow, visibleWindowsForProcesses } from "./windows-window";
 
 let kernel32Toolhelp: {
   CreateToolhelp32Snapshot: (flags: number, processId: number) => number | bigint | null;
@@ -62,11 +62,41 @@ export interface ObsLauncherDependencies {
 
 const OBS_PROCESS_NAMES = ["obs64.exe", "obs.exe"];
 
-function validateConfiguredExecutablePath(path: string): void {
-  if (path.startsWith("\\\\")) {
+export function validateConfiguredExecutablePath(path: string): void {
+  const raw = String(path ?? "").trim();
+  if (!raw || raw.includes("\0")) {
+    throw new Error("The configured OBS executable must be an absolute local path to obs64.exe or obs.exe.");
+  }
+  if (
+    raw.startsWith("\\\\") ||
+    raw.startsWith("//") ||
+    raw.startsWith("/\\") ||
+    raw.startsWith("\\/") ||
+    raw.startsWith("/") ||
+    raw.startsWith("\\")
+  ) {
     throw new Error("The OBS executable must be installed on a local drive; network paths are not allowed.");
   }
-  if (!win32.isAbsolute(path) || !OBS_PROCESS_NAMES.includes(win32.basename(path).toLowerCase())) {
+
+  const rawSegments = raw.split(/[/\\]+/);
+  if (rawSegments.some((segment) => segment === "..")) {
+    throw new Error("The configured OBS executable must be an absolute local path to obs64.exe or obs.exe.");
+  }
+
+  const normalized = win32.normalize(raw);
+  if (
+    normalized.startsWith("\\\\") ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("\\\\?\\") ||
+    normalized.startsWith("\\\\.\\")
+  ) {
+    throw new Error("The OBS executable must be installed on a local drive; network paths are not allowed.");
+  }
+  if (
+    !/^[A-Za-z]:\\/.test(normalized) ||
+    !win32.isAbsolute(normalized) ||
+    !OBS_PROCESS_NAMES.includes(win32.basename(normalized).toLowerCase())
+  ) {
     throw new Error("The configured OBS executable must be an absolute local path to obs64.exe or obs.exe.");
   }
 }
@@ -120,7 +150,8 @@ function findObsExecutable(
   const exists = dependencies.exists ?? existsSync;
   if (configuredPath) {
     validateConfiguredExecutablePath(configuredPath);
-    if (exists(configuredPath)) return configuredPath;
+    const normalizedPath = win32.normalize(configuredPath);
+    if (exists(normalizedPath)) return normalizedPath;
     throw new Error(`OBS executable not found at configured path: ${configuredPath}`);
   }
 
@@ -143,9 +174,10 @@ function findObsExecutable(
 }
 
 function findObsOnPath(): string | null {
+  const whereExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "where.exe");
   for (const processName of OBS_PROCESS_NAMES) {
     try {
-      const result = Bun.spawnSync(["where.exe", processName], {
+      const result = Bun.spawnSync([whereExe, processName], {
         stdout: "pipe",
         stderr: "ignore",
       });
@@ -203,31 +235,27 @@ export function detectObsProcessIds(platform: NodeJS.Platform = process.platform
 }
 
 function isInvalidHandle(handle: number | bigint | null): handle is null {
-  return handle === null || handle === 0 || handle === -1 || handle === -1n;
+  return (
+    handle === null ||
+    handle === 0 ||
+    handle === 0n ||
+    handle === -1 ||
+    handle === -1n ||
+    handle === 0xffffffff ||
+    handle === 0xffffffffffffffffn
+  );
 }
 
 export function focusObsWindow(platform: NodeJS.Platform = process.platform): boolean {
   if (platform !== "win32") return false;
-  if (detectObsProcessState(platform) === "notDetected") return false;
+  const processIds = detectObsProcessIds(platform);
+  if (!processIds || processIds.length === 0) return false;
 
-  try {
-    const result = Bun.spawnSync(
-      [
-        "powershell.exe",
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        "Add-Type @'\nusing System;\nusing System.Runtime.InteropServices;\npublic static class MatchdayObsWindow { [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); }\n'@; $process = Get-Process -Name obs64,obs -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($null -eq $process) { '0' } else { [void][MatchdayObsWindow]::ShowWindowAsync($process.MainWindowHandle, 9); [void][MatchdayObsWindow]::SetForegroundWindow($process.MainWindowHandle); '1' }",
-      ],
-      { stdout: "pipe", stderr: "ignore", windowsHide: true },
-    );
-    return result.exitCode === 0 && result.stdout.toString().trim() === "1";
-  } catch {
-    return false;
-  }
+  const windows = visibleWindowsForProcesses(new Set(processIds), platform);
+  if (!windows || windows.length === 0) return false;
+
+  const target = windows.find((window) => window.title.trim().length > 0) ?? windows[0];
+  return focusWindow(target.hwnd, platform);
 }
 
 function spawnObs(executablePath: string, options: ObsSpawnOptions): void {

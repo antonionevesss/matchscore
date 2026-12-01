@@ -482,3 +482,184 @@ test("cliente OBS transita para o host de backup quando o primário falha", asyn
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
   }
 });
+
+test("host malformado rejeita sem ReferenceError de TDZ e não bloqueia tentativas seguintes", async () => {
+  const original = globalThis.WebSocket;
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FakeWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1:4455",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    }, {
+      reconnectDelaysMs: [10_000],
+      healthCheckIntervalMs: 10_000,
+    });
+
+    await assert.rejects(() => client.testConnection(), /Invalid OBS WebSocket host/);
+    // Must not wedge `this.connecting` on subsequent calls.
+    await assert.rejects(() => client.testConnection(), /Invalid OBS WebSocket host/);
+    assert.equal(client.status().connected, false);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("host primário malformado faz failover para o host de backup válido", async () => {
+  const original = globalThis.WebSocket;
+  FakeWebSocket.instances = [];
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FakeWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "ws://127.0.0.1/bad",
+      backupHost: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    });
+
+    const status = await client.testConnection();
+    assert.equal(status.connected, true);
+    assert.equal(status.activeHost, "127.0.0.1");
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("connect() após stop() rejeita imediatamente em vez de ficar pendente", async () => {
+  const original = globalThis.WebSocket;
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FakeWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    });
+    client.start();
+    client.stop();
+
+    await assert.rejects(() => client.testConnection(), /OBS connection stopped/);
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("verificação periódica de saúde respeita o backoff de reconexão", async () => {
+  const original = globalThis.WebSocket;
+  let attempts = 0;
+
+  class FailingWebSocket {
+    static readonly OPEN = 1;
+    readyState = 3;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+
+    constructor(readonly url: string) {
+      attempts += 1;
+      queueMicrotask(() => {
+        this.onerror?.();
+        this.onclose?.();
+      });
+    }
+
+    send(): void {}
+    close(): void {}
+  }
+
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FailingWebSocket as unknown as typeof WebSocket,
+  });
+  try {
+    const client = new ObsWebSocketClient({
+      enabled: true,
+      host: "127.0.0.1",
+      port: 4455,
+      password: "",
+      scenes: { matchscore: "Marcador" },
+      previewProjector: { enabled: false, monitorIndex: 1, autoOpen: false },
+    }, {
+      healthCheckIntervalMs: 15,
+      reconnectDelaysMs: [250],
+    });
+    client.start();
+    await Bun.sleep(90);
+    assert.equal(attempts, 1);
+    assert.equal(client.status().reconnecting, true);
+    client.stop();
+  } finally {
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original });
+  }
+});
+
+test("refreshPreviewProjectorState e refreshProcessStateAsync coalescem chamadas concorrentes e fazem cache de resultados negativos", async () => {
+  let projectorChecks = 0;
+  let processChecks = 0;
+  const client = new ObsWebSocketClient({
+    enabled: true,
+    host: "127.0.0.1",
+    port: 4455,
+    password: "",
+    scenes: { matchscore: "Marcador" },
+    previewProjector: { enabled: true, monitorIndex: 1, autoOpen: false },
+  }, {
+    detectPreviewProjectors: async () => {
+      projectorChecks += 1;
+      await Bun.sleep(10);
+      return null;
+    },
+    detectObsProcessStateAsync: async () => {
+      processChecks += 1;
+      await Bun.sleep(10);
+      return "unknown";
+    },
+  });
+
+  const [p1, p2] = await Promise.all([
+    client.refreshPreviewProjectorState(),
+    client.refreshPreviewProjectorState(),
+  ]);
+  assert.equal(p1, null);
+  assert.equal(p2, null);
+  assert.equal(projectorChecks, 1);
+
+  // Subsequent call within TTL must hit negative-result cache.
+  const p3 = await client.refreshPreviewProjectorState();
+  assert.equal(p3, null);
+  assert.equal(projectorChecks, 1);
+
+  const [s1, s2] = await Promise.all([
+    client.refreshProcessStateAsync(),
+    client.refreshProcessStateAsync(),
+  ]);
+  assert.equal(s1, "unknown");
+  assert.equal(s2, "unknown");
+  assert.equal(processChecks, 1);
+
+  // Subsequent call within TTL must hit negative-result cache for "unknown".
+  const s3 = await client.refreshProcessStateAsync();
+  assert.equal(s3, "unknown");
+  assert.equal(processChecks, 1);
+
+  client.stop();
+});

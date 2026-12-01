@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
 let kernel32Symbols: {
@@ -56,7 +57,8 @@ export function isProcessAlive(pid: number): boolean {
 
   try {
     if (process.platform === "win32") {
-      const result = Bun.spawnSync(["tasklist", "/FI", `PID eq ${pid}`, "/NH"], {
+      const tasklistExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "tasklist.exe");
+      const result = Bun.spawnSync([tasklistExe, "/FI", `PID eq ${pid}`, "/NH"], {
         stdout: "pipe",
         stderr: "ignore",
       });

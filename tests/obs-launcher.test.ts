@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchObs } from "../src/obs-launcher";
+import { launchObs, validateConfiguredExecutablePath } from "../src/obs-launcher";
 
 test("launcher do OBS não inicia outra instância quando já está aberto", () => {
   let spawned = false;
@@ -98,4 +98,41 @@ test("launcher do OBS rejeita executáveis numa partilha de rede", () => {
     }),
     /network paths are not allowed/,
   );
+});
+
+test("validateConfiguredExecutablePath rejeita UNC com barras inclinadas/mistas, prefixos de dispositivo e travessia", () => {
+  const networkOrDevicePaths = [
+    "//attacker/share/obs64.exe",
+    "/\\attacker\\share\\obs64.exe",
+    "\\/attacker/share/obs64.exe",
+    "\\\\?\\C:\\OBS\\obs64.exe",
+    "\\\\.\\C:\\OBS\\obs64.exe",
+    "//?/C:/OBS/obs64.exe",
+    "/OBS/obs64.exe",
+  ];
+  for (const badPath of networkOrDevicePaths) {
+    assert.throws(
+      () => validateConfiguredExecutablePath(badPath),
+      /network paths are not allowed/,
+      `expected rejection for ${badPath}`,
+    );
+  }
+
+  const invalidLocalPaths = [
+    "C:\\OBS\\..\\Other\\obs64.exe",
+    "C:/OBS/../obs64.exe",
+    "C:obs64.exe",
+    "obs64.exe",
+    "",
+  ];
+  for (const badPath of invalidLocalPaths) {
+    assert.throws(
+      () => validateConfiguredExecutablePath(badPath),
+      /absolute local path to obs64\.exe or obs\.exe/,
+      `expected rejection for ${badPath}`,
+    );
+  }
+
+  assert.doesNotThrow(() => validateConfiguredExecutablePath("C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"));
+  assert.doesNotThrow(() => validateConfiguredExecutablePath("D:/OBS/obs.exe"));
 });
