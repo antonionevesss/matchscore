@@ -297,8 +297,8 @@ export function StatusPage({
           <p className="text-xs text-[var(--dim)]">{t("tailscale.description")}</p>
           {tailscale?.error ? <p className="text-xs text-red-300">{tailscale.error}</p> : null}
           {tailscale?.funnelActive && tailscale.funnelUrl ? (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <code className="max-w-full truncate rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-white">
+            <div className="mt-1 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+              <code className="min-w-0 flex-1 truncate font-mono text-sm font-semibold text-emerald-200">
                 {tailscale.funnelUrl}
               </code>
               <button
@@ -310,9 +310,9 @@ export function StatusPage({
                     .then(() => onCopiedFunnelUrl())
                     .catch(() => {});
                 }}
-                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2.5 text-xs font-bold text-white transition hover:bg-[var(--surface-3)]"
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/20 px-3 text-xs font-bold text-emerald-100 transition hover:bg-emerald-500/30"
               >
-                <Copy className="h-3 w-3 text-[var(--accent)]" />
+                <Copy className="h-3.5 w-3.5" />
                 <span>{t("tailscale.copyLink")}</span>
               </button>
             </div>
@@ -332,7 +332,7 @@ export function StatusPage({
           ) : (
             <button
               type="button"
-              disabled={tailscaleBusy || !tailscale?.available || !tailscale?.running}
+              disabled={tailscaleBusy || !tailscale?.available}
               onClick={() => onToggleFunnel(true)}
               className="min-h-10 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent)]/15 px-4 text-xs font-bold text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 disabled:opacity-45"
             >

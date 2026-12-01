@@ -27,6 +27,7 @@ export interface TailscaleDependencies {
 }
 
 const STATUS_TIMEOUT_MS = 2_000;
+const UP_COMMAND_TIMEOUT_MS = 6_000;
 const FUNNEL_COMMAND_TIMEOUT_MS = 8_000;
 
 function defaultRunCommand(
@@ -147,6 +148,30 @@ interface ParsedStatusJson {
   } | null;
 }
 
+function normalizeHttpsRootUrl(rawUrl: string | null | undefined, fallbackDnsName: string | null = null): string | null {
+  const candidate = rawUrl?.trim();
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.replace(/\.+$/, "");
+      if (host) {
+        return `https://${host}`;
+      }
+    } catch {
+      const cleaned = candidate
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/.*$/, "")
+        .replace(/:443$/, "")
+        .replace(/\.+$/, "");
+      if (cleaned) {
+        return `https://${cleaned}`;
+      }
+    }
+  }
+  const cleanDns = fallbackDnsName?.trim().replace(/\.+$/, "");
+  return cleanDns ? `https://${cleanDns}` : null;
+}
+
 function parseFunnelStatus(
   output: string,
   port: number,
@@ -164,8 +189,82 @@ function parseFunnelStatus(
     return { funnelActive: false, funnelUrl: null };
   }
   const urlMatch = output.match(/https:\/\/[^\s)]+/i);
-  const funnelUrl = urlMatch ? urlMatch[0].replace(/\/+$/, "") : (dnsName ? `https://${dnsName}` : null);
+  const funnelUrl = normalizeHttpsRootUrl(urlMatch?.[0], dnsName);
   return { funnelActive: true, funnelUrl };
+}
+
+function parseStatusJson(stdout: string): ParsedStatusJson | null {
+  if (!stdout.trim()) return null;
+  try {
+    return JSON.parse(stdout) as ParsedStatusJson;
+  } catch {
+    return null;
+  }
+}
+
+function isNeedsLoginOutput(result: TailscaleCommandResult): boolean {
+  const combined = `${result.stdout}\n${result.stderr}`;
+  return /NeedsLogin|To authenticate, visit:|interactive login/i.test(combined);
+}
+
+export async function bringTailscaleUp(
+  exe: string,
+  dependencies: TailscaleDependencies = {},
+): Promise<{ ok: boolean; error: string | null }> {
+  const run = dependencies.runCommand ?? defaultRunCommand;
+  const env = dependencies.env ?? process.env;
+  const platform = dependencies.platform ?? process.platform;
+
+  try {
+    const initialStatus = await run(exe, ["status", "--json"], STATUS_TIMEOUT_MS);
+    const initialParsed = parseStatusJson(initialStatus.stdout);
+    const initialState = typeof initialParsed?.BackendState === "string" ? initialParsed.BackendState : "";
+
+    if (initialState === "Running") {
+      return { ok: true, error: null };
+    }
+    if (initialState === "NeedsLogin") {
+      return { ok: false, error: "Tailscale requires interactive sign-in. Open Tailscale and log in first." };
+    }
+
+    let upResult = await run(exe, ["up", "--timeout=5s"], UP_COMMAND_TIMEOUT_MS);
+    if ((upResult.exitCode !== 0 || upResult.timedOut) && platform === "win32") {
+      const scExe = join(env.SystemRoot || "C:\\Windows", "System32", "sc.exe");
+      await run(scExe, ["start", "Tailscale"], STATUS_TIMEOUT_MS);
+      upResult = await run(exe, ["up", "--timeout=5s"], UP_COMMAND_TIMEOUT_MS);
+    }
+
+    if (isNeedsLoginOutput(upResult)) {
+      return { ok: false, error: "Tailscale requires interactive sign-in. Open Tailscale and log in first." };
+    }
+
+    const afterStatus = await run(exe, ["status", "--json"], STATUS_TIMEOUT_MS);
+    const afterParsed = parseStatusJson(afterStatus.stdout);
+    const afterState = typeof afterParsed?.BackendState === "string" ? afterParsed.BackendState : "";
+
+    if (afterState === "Running") {
+      return { ok: true, error: null };
+    }
+    if (afterState === "NeedsLogin") {
+      return { ok: false, error: "Tailscale requires interactive sign-in. Open Tailscale and log in first." };
+    }
+    if (upResult.exitCode === 0 && !upResult.timedOut && !afterParsed) {
+      return { ok: true, error: null };
+    }
+
+    const errorMessage = upResult.timedOut
+      ? "Timed out starting Tailscale."
+      : upResult.stderr.trim() ||
+        upResult.stdout.trim() ||
+        afterStatus.stderr.trim() ||
+        "Failed to start Tailscale.";
+    return { ok: false, error: errorMessage };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 export async function getTailscaleStatus(
@@ -240,7 +339,7 @@ export async function getTailscaleStatus(
     };
   }
 
-  const tailnetUrl = dnsName ? `http://${dnsName}:${port}` : null;
+  const tailnetUrl = normalizeHttpsRootUrl(null, dnsName);
   const funnelResult = await run(executable, ["funnel", "status"], STATUS_TIMEOUT_MS);
   if (funnelResult.timedOut) {
     return {
@@ -285,6 +384,17 @@ export async function setTailscaleFunnel(
   }
 
   const run = dependencies.runCommand ?? defaultRunCommand;
+  if (enabled) {
+    const upResult = await bringTailscaleUp(executable, dependencies);
+    if (!upResult.ok) {
+      const status = await getTailscaleStatus(port, dependencies);
+      return {
+        ...status,
+        error: upResult.error ?? status.error,
+      };
+    }
+  }
+
   const args = enabled ? ["funnel", "--bg", String(port)] : ["funnel", "--https=443", "off"];
   const result = await run(executable, args, FUNNEL_COMMAND_TIMEOUT_MS);
 

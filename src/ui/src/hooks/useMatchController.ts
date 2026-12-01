@@ -580,12 +580,16 @@ export function useMatchController() {
         if (Array.isArray(p.plays)) setPlays(p.plays);
       })
       .catch(() => {});
+    void apiJson<TailscaleStatus>("/api/tailscale", {}, apiCallbacks())
+      .then((ts) => {
+        setTailscale(ts);
+      })
+      .catch(() => {});
     if (pageRef.current === "status") {
       void refreshLogs();
-      void refreshTailscale();
     }
     if (pageRef.current === "settings") void loadObsSettings();
-  }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, refreshTailscale, requestWakeLock]);
+  }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, requestWakeLock]);
 
   const login = useCallback(
     async (pin: string) => {

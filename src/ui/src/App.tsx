@@ -28,9 +28,17 @@ export function App() {
             page={c.page}
             language={c.language}
             connection={c.connection}
+            tailscale={c.tailscale}
             t={c.t}
             onSelectPage={c.setPage}
             onChangeLanguage={c.setLanguage}
+            onCopyTailscaleLink={() => {
+              if (!c.tailscale?.funnelUrl) return;
+              void navigator.clipboard
+                .writeText(c.tailscale.funnelUrl)
+                .then(() => c.setNotice("success", c.t("tailscale.copied")))
+                .catch(() => {});
+            }}
           />
 
           {c.connection === "offline" || c.showPendingBanner ? (

@@ -1,13 +1,15 @@
-import { Globe, Wifi, WifiOff } from "lucide-react";
-import type { ConnectionState, Language, PageId } from "../lib/types";
+import { Copy, Globe, Wifi, WifiOff } from "lucide-react";
+import type { ConnectionState, Language, PageId, TailscaleStatus } from "../lib/types";
 
 interface HeaderProps {
   page: PageId;
   language: Language;
   connection: ConnectionState;
+  tailscale: TailscaleStatus | null;
   t: (key: string) => string;
   onSelectPage: (page: PageId) => void;
   onChangeLanguage: (language: Language) => void;
+  onCopyTailscaleLink: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: PageId; labelKey: string }> = [
@@ -20,10 +22,16 @@ export function Header({
   page,
   language,
   connection,
+  tailscale,
   t,
   onSelectPage,
   onChangeLanguage,
+  onCopyTailscaleLink,
 }: HeaderProps) {
+  const funnelHost =
+    tailscale?.funnelActive && tailscale.funnelUrl
+      ? (tailscale.dnsName || tailscale.funnelUrl).replace(/^https?:\/\//, "").replace(/\/+$/, "")
+      : null;
   return (
     <header className="frosted-bar sticky top-0 z-30 border-b">
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:px-8">
@@ -80,22 +88,38 @@ export function Header({
           })}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
-          <Globe className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-          <select
-            id="language-select"
-            aria-label={t("language.label")}
-            value={language}
-            onChange={(e) => onChangeLanguage(e.target.value as Language)}
-            className="bg-transparent text-xs font-medium text-white outline-none"
-          >
-            <option value="en" className="bg-[#171717] text-white">
-              EN
-            </option>
-            <option value="pt-PT" className="bg-[#171717] text-white">
-              PT
-            </option>
-          </select>
+        <div className="flex shrink-0 items-center gap-2">
+          {funnelHost && tailscale?.funnelUrl ? (
+            <button
+              type="button"
+              onClick={onCopyTailscaleLink}
+              title={tailscale.funnelUrl}
+              aria-label={`${t("tailscale.copyLink")}: ${tailscale.funnelUrl}`}
+              className="inline-flex max-w-[140px] items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/20 sm:max-w-[210px]"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span className="truncate">{funnelHost}</span>
+              <Copy className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
+            </button>
+          ) : null}
+
+          <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
+            <Globe className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <select
+              id="language-select"
+              aria-label={t("language.label")}
+              value={language}
+              onChange={(e) => onChangeLanguage(e.target.value as Language)}
+              className="bg-transparent text-xs font-medium text-white outline-none"
+            >
+              <option value="en" className="bg-[#171717] text-white">
+                EN
+              </option>
+              <option value="pt-PT" className="bg-[#171717] text-white">
+                PT
+              </option>
+            </select>
+          </div>
         </div>
       </div>
     </header>

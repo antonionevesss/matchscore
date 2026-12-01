@@ -9,6 +9,7 @@ import { MatchdayServer, APP_VERSION } from "./api";
 import { keepSystemAwake, type PowerRequest } from "./power";
 import { configureDiagnostics, diagnosticError } from "./diagnostics";
 import { isProcessAlive } from "./process";
+import { getTailscaleStatus } from "./tailscale";
 
 const WATCHDOG_INTERVAL_MS = 5_000;
 const WATCHDOG_MAX_LAG_MS = 2_000;
@@ -372,6 +373,15 @@ function main(): void {
   }
   console.log(`[server] Matchday Control v${APP_VERSION} a correr em ${server.url.host} · Scoreboard: ${config.outputDir}`);
   logLanAddresses(server.port ?? config.port);
+  void getTailscaleStatus(server.port ?? config.port)
+    .then((ts) => {
+      if (ts.funnelActive && ts.funnelUrl) {
+        console.log(`[server]   Funnel: ${ts.funnelUrl}`);
+      }
+    })
+    .catch(() => {
+      // Tailscale status check is best-effort and must never block startup.
+    });
   if (config.openBrowserOnStart) {
     openBrowser(`http://localhost:${server.port ?? config.port}`);
   }
