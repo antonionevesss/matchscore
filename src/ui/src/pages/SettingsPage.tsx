@@ -80,7 +80,7 @@ export function SettingsPage({
 
   if (loading) {
     return (
-      <main className="mx-auto max-w-4xl px-3.5 py-6 md:px-6">
+      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
         <div className="editorial-card p-8 text-center text-sm text-[var(--dim)]">
           {t("settings.load")}
         </div>
@@ -136,7 +136,7 @@ export function SettingsPage({
   }
 
   return (
-    <main className="mx-auto max-w-4xl px-3.5 py-4 pb-24 md:px-6 md:pb-10">
+    <main className="mx-auto max-w-[1440px] px-4 py-4 pb-24 sm:px-6 md:pb-10 lg:px-8">
       <form onSubmit={handleSubmit} className="editorial-card grid gap-4 p-4 sm:p-5">
         <section className="grid gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5">
           <label className="flex items-center gap-2.5 text-xs font-semibold text-white">
@@ -290,7 +290,7 @@ export function SettingsPage({
                       prev.map((item) => (item.id === row.id ? { ...item, key: e.target.value } : item)),
                     );
                   }}
-                  className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
+                  className="min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
                 />
                 <input
                   type="text"
@@ -306,7 +306,7 @@ export function SettingsPage({
                       ),
                     );
                   }}
-                  className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
+                  className="min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
                 />
                 <input
                   type="text"
@@ -320,7 +320,7 @@ export function SettingsPage({
                       prev.map((item) => (item.id === row.id ? { ...item, label: e.target.value } : item)),
                     );
                   }}
-                  className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
+                  className="min-h-10 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-white outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="button"

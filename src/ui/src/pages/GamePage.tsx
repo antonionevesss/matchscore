@@ -1,4 +1,4 @@
-import { Minus, Pause, Play, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { ObsScenesGrid } from "../components/ObsControls";
 import {
@@ -126,7 +126,7 @@ export function GamePage({
 
   if (!state) {
     return (
-      <main className="mx-auto grid max-w-3xl gap-4 px-3.5 py-4 pb-24 md:px-6 md:pb-10">
+      <main className="mx-auto grid max-w-[1440px] gap-4 px-4 py-4 pb-24 sm:px-6 md:pb-10 lg:px-8">
         {!setupAllowed ? (
           <div className="editorial-card p-8 text-center text-sm leading-relaxed text-[var(--dim)]">
             <p className="font-semibold text-white">{t("empty.message")}</p>
@@ -185,12 +185,9 @@ export function GamePage({
         )}
 
         <section className="editorial-card p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <div className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
-                {t("obs.title")}
-              </div>
-              <div className="text-[11px] text-[var(--dim)]">{t("obs.scenes")}</div>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
+              {t("obs.title")}
             </div>
             <div className="text-right text-xs font-semibold text-[var(--accent-soft)]">
               {t("obs.sceneActive")}: {obs?.currentSceneName || t("info.noValue")}
@@ -253,8 +250,8 @@ export function GamePage({
   }
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-4 px-3.5 py-4 pb-24 md:px-6 md:pb-10">
-      <div className="grid gap-4 lg:grid-cols-[minmax(250px,0.9fr)_minmax(440px,1.4fr)_minmax(290px,0.95fr)]">
+    <main className="mx-auto grid max-w-[1440px] gap-4 px-4 py-4 pb-24 sm:px-6 md:pb-10 lg:px-8">
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[minmax(220px,0.85fr)_minmax(380px,1.45fr)_minmax(260px,0.95fr)]">
         {/* Teams Card */}
         <section className="editorial-card flex items-center p-4">
           <form onSubmit={handleSaveTeams} className="grid w-full gap-2.5">
@@ -300,7 +297,7 @@ export function GamePage({
         </section>
 
         {/* Scoreboard Card */}
-        <section className="editorial-card flex items-center p-4 sm:p-5">
+        <section className="editorial-card flex items-center p-4 sm:p-5 md:order-first md:col-span-2 lg:order-none lg:col-span-1">
           <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4">
             {(["home", "away"] as const).map((side, idx) => {
               const score = side === "home" ? state.homeScore : state.awayScore;
@@ -337,12 +334,9 @@ export function GamePage({
                         type="button"
                         aria-label={t("score.mark", { side: sideLabel })}
                         onClick={() => onSendAction({ type: "SCORE", side, delta: 1 })}
-                        className="flex min-h-14 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/15 text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 active:scale-95"
+                        className="flex min-h-14 flex-1 items-center justify-center rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/15 text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 active:scale-95"
                       >
                         <Plus className="h-5 w-5" />
-                        <kbd className="hidden rounded border border-[var(--accent)]/35 px-1.5 py-0.5 text-[10px] font-bold opacity-80 lg:inline">
-                          {side === "home" ? "1" : "2"}
-                        </kbd>
                       </button>
                     </div>
                   </div>
@@ -358,22 +352,14 @@ export function GamePage({
             running ? "border-emerald-500/45" : ""
           }`}
         >
-          <div className="mb-1 flex justify-center">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-editorial text-[10px] font-bold tracking-[0.14em] ${
-                running
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "bg-white/5 text-[var(--dim)]"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  running ? "live-dot bg-emerald-400" : "bg-[var(--dim)]"
-                }`}
-              />
-              {running ? t("clock.live") : t("clock.paused")}
-            </span>
-          </div>
+          {running ? (
+            <div className="mb-1 flex justify-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-editorial text-[10px] font-bold tracking-[0.14em] text-emerald-300">
+                <span className="live-dot h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {t("clock.live")}
+              </span>
+            </div>
+          ) : null}
 
           <div
             id="clock-value"
@@ -391,26 +377,21 @@ export function GamePage({
               type="button"
               disabled={toggleDisabled}
               onClick={() => onSendAction(running ? { type: "PAUSE_CLOCK" } : { type: "START_CLOCK" })}
-              className={`inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl text-sm font-bold transition disabled:opacity-45 ${
+              className={`inline-flex min-h-12 flex-1 items-center justify-center rounded-xl px-4 text-sm font-bold transition disabled:opacity-45 ${
                 running
                   ? "bg-[var(--danger)] text-white hover:brightness-110"
                   : "bg-[var(--accent)] text-[var(--accent-contrast)] hover:bg-[var(--accent-deep)]"
               }`}
             >
-              {running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              <span>{running ? t("clock.pause") : t("clock.start")}</span>
-              <kbd className="hidden rounded border border-current/30 px-1.5 py-0.5 text-[10px] font-bold opacity-75 lg:inline">
-                Space
-              </kbd>
+              {running ? t("clock.pause") : t("clock.start")}
             </button>
             <button
               id="clock-set"
               type="button"
               onClick={openClockModal}
-              className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-xs font-bold text-white transition hover:bg-[var(--surface-3)]"
+              className="inline-flex min-h-12 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-bold text-white transition hover:bg-[var(--surface-3)]"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>{t("clock.set")}</span>
+              {t("clock.set")}
             </button>
           </div>
 
@@ -502,13 +483,13 @@ export function GamePage({
           </div>
         </section>
 
-        <section className="editorial-card grid grid-cols-2 gap-2 p-4 sm:grid-cols-3 lg:grid-cols-2">
+        <section className="editorial-card grid grid-cols-1 gap-2.5 p-4 sm:grid-cols-2 lg:grid-cols-1">
           <button
             id="toggle-overtime"
             type="button"
             disabled={overtimeActive}
             onClick={() => setOvertimeManual((v) => !v)}
-            className={`min-h-12 rounded-xl border px-3 text-xs font-bold transition disabled:opacity-50 ${
+            className={`min-h-11 rounded-xl border px-4 text-xs font-bold transition disabled:opacity-50 ${
               overtimeVisible
                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
                 : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:bg-[var(--surface-3)]"
@@ -526,23 +507,18 @@ export function GamePage({
             type="button"
             disabled={busy}
             onClick={() => onSendAction({ type: "UNDO" } as unknown as MatchdayAction)}
-            className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 text-xs font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
           >
-            <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>{t("action.undo")}</span>
-            <kbd className="hidden rounded border border-white/20 px-1.5 py-0.5 text-[10px] font-bold text-[var(--dim)] lg:inline">
-              U
-            </kbd>
+            {t("action.undo")}
           </button>
 
           <button
             id="reset"
             type="button"
             onClick={() => resetDialogRef.current?.showModal()}
-            className="col-span-2 inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl bg-[var(--danger)] px-3 text-xs font-bold text-white transition hover:brightness-110 sm:col-span-1 lg:col-span-2"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-[var(--danger)] px-4 text-xs font-bold text-white transition hover:brightness-110 sm:col-span-2 lg:col-span-1"
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>{t("action.reset")}</span>
+            {t("action.reset")}
           </button>
         </section>
       </div>
@@ -550,11 +526,8 @@ export function GamePage({
       {/* Quick OBS Card */}
       <section className="editorial-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
-              {t("obs.title")}
-            </div>
-            <div className="text-[11px] text-[var(--dim)]">{t("obs.scenes")}</div>
+          <div className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
+            {t("obs.title")}
           </div>
           <strong className="text-xs text-[var(--accent-soft)]">
             {t("obs.sceneActive")}: {obs?.currentSceneName || t("info.noValue")}

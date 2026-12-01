@@ -187,7 +187,7 @@ export function StatusPage({
   ];
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-4 px-3.5 py-4 pb-24 md:px-6 md:pb-10">
+    <main className="mx-auto grid max-w-[1440px] gap-4 px-4 py-4 pb-24 sm:px-6 md:pb-10 lg:px-8">
       <div className="flex justify-end">
         <button
           id="status-refresh"
@@ -345,15 +345,15 @@ export function StatusPage({
               return (
                 <div
                   key={`${entry.at}-${idx}`}
-                  className="grid grid-cols-[135px_auto_1fr] items-center gap-2.5 border-b border-[var(--border)] px-3 py-2 text-[11px] last:border-b-0 odd:bg-white/[0.015]"
+                  className="grid grid-cols-[auto_1fr] items-center gap-x-2.5 gap-y-1 border-b border-[var(--border)] px-3 py-2.5 text-[11px] last:border-b-0 odd:bg-white/[0.015] sm:grid-cols-[140px_auto_1fr] sm:gap-2.5 sm:py-2"
                 >
                   <time className="tabular-nums whitespace-nowrap text-[var(--dim)]" dateTime={entry.at}>
                     {formatDateTime(language, entry.at)}
                   </time>
-                  <span className={`rounded border px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${badgeTone}`}>
+                  <span className={`justify-self-start rounded border px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${badgeTone}`}>
                     {t(catKey)}
                   </span>
-                  <span className="truncate text-white" title={entry.message}>
+                  <span className="col-span-2 min-w-0 break-words text-white sm:col-span-1 sm:truncate" title={entry.message}>
                     {entry.message}
                   </span>
                 </div>

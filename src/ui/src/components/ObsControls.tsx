@@ -1,4 +1,4 @@
-import { Check, Loader2, MonitorPlay, Play, RefreshCw, Tv } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { TRANSLATIONS } from "../lib/i18n";
 import type { Language, ObsRuntimeState } from "../lib/types";
 
@@ -52,13 +52,13 @@ export function ObsScenesGrid({
             type="button"
             disabled={disabledBase}
             onClick={() => onSwitchScene(key)}
-            className={`inline-flex min-h-12 items-center justify-center gap-2 rounded-[var(--radius-control)] border px-3 text-xs font-bold tracking-wide transition disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-[var(--radius-control)] border px-3 text-center text-xs font-bold tracking-wide transition disabled:cursor-not-allowed disabled:opacity-45 ${
               active
                 ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
                 : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)]"
             }`}
           >
-            {isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            {isPending ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : null}
             <span className="truncate">{label}</span>
           </button>
         );
@@ -109,35 +109,33 @@ export function ObsUtilityButtons({
     ["visible", "hidden"].includes(obs?.processState ?? "");
 
   return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       <button
         type="button"
         disabled={obsBusy || obsLaunchBusy || !obs?.enabled}
         onClick={onLaunch}
-        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[11px] font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
+        className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-center text-[11px] font-bold text-white transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-45"
       >
-        <Play className="h-3.5 w-3.5 text-[var(--accent)]" />
-        <span>{obsLaunchBusy ? t("obs.launching") : t("obs.launch")}</span>
+        <span className="truncate">{obsLaunchBusy ? t("obs.launching") : t("obs.launch")}</span>
       </button>
 
       <button
         type="button"
         disabled={obsBusy || obsTesting || !obs?.enabled}
         onClick={onRetry}
-        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[11px] font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
+        className="inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-center text-[11px] font-bold text-white transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-45"
       >
-        <RefreshCw className={`h-3.5 w-3.5 text-[var(--accent)] ${obsTesting ? "animate-spin" : ""}`} />
-        <span>{obsTesting ? t("obs.retrying") : t("obs.retry")}</span>
+        {obsTesting ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" /> : null}
+        <span className="truncate">{obsTesting ? t("obs.retrying") : t("obs.retry")}</span>
       </button>
 
       <button
         type="button"
         disabled={!focusEnabled}
         onClick={onFocus}
-        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[11px] font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
+        className="inline-flex min-h-11 min-w-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-center text-[11px] font-bold text-white transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-45"
       >
-        <Tv className="h-3.5 w-3.5 text-[var(--accent)]" />
-        <span>{obsFocusing ? t("obs.focusing") : t("obs.focus")}</span>
+        <span className="truncate">{obsFocusing ? t("obs.focusing") : t("obs.focus")}</span>
       </button>
 
       <button
@@ -147,13 +145,12 @@ export function ObsUtilityButtons({
         }
         onClick={onPreview}
         aria-label={t("obs.preview")}
-        className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-control)] border px-3 text-[11px] font-bold transition disabled:opacity-45 ${
+        className={`inline-flex min-h-11 min-w-0 items-center justify-center rounded-[var(--radius-control)] border px-3 text-center text-[11px] font-bold transition disabled:opacity-45 ${
           projectorOpen
             ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
-            : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:bg-[var(--surface-3)]"
+            : "border-[var(--border)] bg-[var(--surface-2)] text-white hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)]"
         }`}
       >
-        {projectorOpen ? <Check className="h-3.5 w-3.5" /> : <MonitorPlay className="h-3.5 w-3.5 text-[var(--accent)]" />}
         <span className="truncate">{previewLabel}</span>
       </button>
     </div>

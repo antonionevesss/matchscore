@@ -1,4 +1,3 @@
-import { KeyRound } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Language } from "../lib/types";
 
@@ -72,10 +71,9 @@ export function LoginPage({ language, t, onChangeLanguage, onLogin }: LoginPageP
           id="login-btn"
           type="submit"
           disabled={submitting || !pin.trim()}
-          className="mt-4 inline-flex min-h-13 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-[var(--accent-contrast)] transition hover:bg-[var(--accent-deep)] disabled:opacity-50"
+          className="mt-4 inline-flex min-h-13 w-full items-center justify-center rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-[var(--accent-contrast)] transition hover:bg-[var(--accent-deep)] disabled:opacity-50"
         >
-          <KeyRound className="h-4 w-4" />
-          <span>{t("login.button")}</span>
+          {t("login.button")}
         </button>
       </form>
     </div>

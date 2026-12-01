@@ -48,10 +48,7 @@ export function NoticeStack({ notices, t, onDismiss, onUndo }: NoticeStackProps)
             </span>
 
             <div className="min-w-0 flex-1">
-              <div className="font-editorial text-[11px] font-bold tracking-wider text-[var(--dim)]">
-                {t(`notice.title.${notice.tone}`)}
-              </div>
-              <div className="mt-0.5 text-xs leading-snug text-white">{notice.text}</div>
+              <div className="text-xs leading-snug text-white">{notice.text}</div>
               {notice.undoable && onUndo ? (
                 <button
                   type="button"
