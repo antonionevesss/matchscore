@@ -52,13 +52,19 @@ function formatOf(ext: string): string {
   return "truetype";
 }
 
+const EXCLUDED_FONTS = new Set([
+  "poppins-medium.ttf",
+  "poppins-semibold.ttf",
+]);
+
 /**
  * Embeds fonts from `fonts/` as data URIs in the UI HTML
  * (keeps the executable self-contained with no runtime external files).
+ * Excludes unused weights (Poppins Medium 500 / SemiBold 600) to keep the UI lean.
  */
 export function embedFonts(): string {
   const files = readdirSync(FONTS_DIR)
-    .filter((file) => /\.(ttf|otf|woff|woff2)$/i.test(file))
+    .filter((file) => /\.(ttf|otf|woff|woff2)$/i.test(file) && !EXCLUDED_FONTS.has(file.toLowerCase()))
     .sort();
   if (files.length === 0) {
     throw new Error(`No fonts found in ${FONTS_DIR} (expected Poppins and Albireo).`);
@@ -76,7 +82,8 @@ export function embedFonts(): string {
     .join("");
 
   let html = readFileSync(HTML_PATH, "utf8");
-  const block = `${START_MARKER}\n${faces}\n${END_MARKER}`;
+  const eol = html.includes("\r\n") ? "\r\n" : "\n";
+  const block = `${START_MARKER}${eol}${faces}${eol}${END_MARKER}`;
   if (html.includes(START_MARKER) && html.includes(END_MARKER)) {
     const start = html.indexOf(START_MARKER);
     const end = html.indexOf(END_MARKER) + END_MARKER.length;
