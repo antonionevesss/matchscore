@@ -315,7 +315,10 @@ export function GamePage({
                     <span className="font-editorial max-w-full truncate rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-0.5 text-[11px] font-bold text-[var(--accent)]">
                       {teamName}
                     </span>
-                    <strong className="tabular-nums text-[clamp(3.4rem,13vw,6.2rem)] leading-none font-extrabold tracking-tight text-white">
+                    <strong
+                      key={`${side}-${score}`}
+                      className="score-pop tabular-nums text-[clamp(3.4rem,13vw,6.2rem)] leading-none font-extrabold tracking-tight text-white"
+                    >
                       {score}
                     </strong>
                     <div className="flex w-full gap-2">
@@ -334,9 +337,12 @@ export function GamePage({
                         type="button"
                         aria-label={t("score.mark", { side: sideLabel })}
                         onClick={() => onSendAction({ type: "SCORE", side, delta: 1 })}
-                        className="flex min-h-14 flex-1 items-center justify-center rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/15 text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 active:scale-95"
+                        className="flex min-h-14 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/15 text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 active:scale-95"
                       >
                         <Plus className="h-5 w-5" />
+                        <kbd className="hidden rounded border border-[var(--accent)]/35 px-1.5 py-0.5 text-[10px] font-bold opacity-80 lg:inline">
+                          {side === "home" ? "1" : "2"}
+                        </kbd>
                       </button>
                     </div>
                   </div>
@@ -393,6 +399,9 @@ export function GamePage({
             >
               {running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
               <span>{running ? t("clock.pause") : t("clock.start")}</span>
+              <kbd className="hidden rounded border border-current/30 px-1.5 py-0.5 text-[10px] font-bold opacity-75 lg:inline">
+                Space
+              </kbd>
             </button>
             <button
               id="clock-set"
@@ -521,6 +530,9 @@ export function GamePage({
           >
             <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span>{t("action.undo")}</span>
+            <kbd className="hidden rounded border border-white/20 px-1.5 py-0.5 text-[10px] font-bold text-[var(--dim)] lg:inline">
+              U
+            </kbd>
           </button>
 
           <button

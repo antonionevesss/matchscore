@@ -50,6 +50,7 @@ export function useMatchController() {
   const [setupAllowed, setSetupAllowed] = useState(false);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [busy, setBusy] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
   const [obsBusy, setObsBusy] = useState(false);
   const [obsLaunchBusy, setObsLaunchBusy] = useState(false);
   const [obsTesting, setObsTesting] = useState(false);
@@ -444,6 +445,7 @@ export function useMatchController() {
       }
     } finally {
       drainingRef.current = false;
+      setPendingCount(pendingActionsRef.current.length);
       setBusy(pendingActionsRef.current.length > 0);
     }
   }, [acceptSnapshot, apiCallbacks, setNotice, t]);
@@ -451,7 +453,15 @@ export function useMatchController() {
   const sendAction = useCallback(
     (action: MatchdayAction) => {
       if (!snapshotRef.current?.state || !tokenRef.current) return;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // ignore
+        }
+      }
       pendingActionsRef.current.push(action);
+      setPendingCount(pendingActionsRef.current.length);
       setBusy(true);
       void drainCommands();
     },
@@ -910,6 +920,7 @@ export function useMatchController() {
     setupAllowed,
     connection,
     busy,
+    pendingCount,
     obsBusy,
     obsLaunchBusy,
     obsTesting,

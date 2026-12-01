@@ -1,3 +1,4 @@
+import { WifiOff } from "lucide-react";
 import { BottomNav } from "./components/BottomNav";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Header } from "./components/Header";
@@ -31,6 +32,24 @@ export function App() {
             onSelectPage={c.setPage}
             onChangeLanguage={c.setLanguage}
           />
+
+          {c.connection === "offline" || c.pendingCount > 0 ? (
+            <div
+              role="status"
+              className={`border-b px-4 py-1.5 text-center text-xs font-semibold ${
+                c.connection === "offline"
+                  ? "border-red-500/30 bg-red-500/15 text-red-200"
+                  : "border-[var(--accent)]/30 bg-[var(--accent)]/15 text-[var(--accent-soft)]"
+              }`}
+            >
+              <span className="inline-flex items-center justify-center gap-2">
+                {c.connection === "offline" ? <WifiOff className="h-3.5 w-3.5" /> : null}
+                {c.connection === "offline"
+                  ? c.t("notice.offline")
+                  : c.t("notice.pendingQueue", { count: c.pendingCount })}
+              </span>
+            </div>
+          ) : null}
 
           {c.page === "game" ? (
             <GamePage

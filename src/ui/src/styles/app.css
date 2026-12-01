@@ -81,6 +81,25 @@
   animation: live-pulse 1.4s ease-in-out infinite;
 }
 
+@keyframes score-pop {
+  0% {
+    transform: scale(1);
+    color: var(--accent-soft);
+  }
+  40% {
+    transform: scale(1.14);
+    color: var(--accent);
+  }
+  100% {
+    transform: scale(1);
+    color: var(--text);
+  }
+}
+
+.score-pop {
+  animation: score-pop 380ms var(--ease-editorial);
+}
+
 dialog {
   position: fixed;
   inset: 50% auto auto 50%;
