@@ -1,4 +1,4 @@
-import { Plus, Save, Trash2, Wifi } from "lucide-react";
+import { Download, Plus, Save, Trash2, Wand2, Wifi, Wrench } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { ObsRuntimeState, ObsSettingsPayload } from "../lib/types";
 
@@ -15,9 +15,13 @@ interface SettingsPageProps {
   loading: boolean;
   saving: boolean;
   testing: boolean;
+  obsBusy: boolean;
   t: (key: string) => string;
   onSaveSettings: (payload: ObsSettingsPayload) => Promise<void>;
   onTestConnection: () => Promise<void>;
+  onProvisionSources: () => Promise<void>;
+  onDownloadTemplate: () => Promise<void>;
+  onEnableWebSocket: () => Promise<void>;
   onValidationError: (message: string) => void;
 }
 
@@ -27,9 +31,13 @@ export function SettingsPage({
   loading,
   saving,
   testing,
+  obsBusy,
   t,
   onSaveSettings,
   onTestConnection,
+  onProvisionSources,
+  onDownloadTemplate,
+  onEnableWebSocket,
   onValidationError,
 }: SettingsPageProps) {
   const [enabled, setEnabled] = useState(false);
@@ -371,6 +379,43 @@ export function SettingsPage({
             <span>{testing ? t("settings.testing") : t("settings.test")}</span>
           </button>
         </div>
+
+        <section className="grid gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-4">
+          <div>
+            <div className="font-editorial text-xs font-bold tracking-[0.14em] text-[var(--accent)]">
+              {t("obs.plugAndPlayTitle")}
+            </div>
+            <p className="mt-0.5 text-xs text-[var(--dim)]">{t("obs.plugAndPlayHint")}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={obsBusy || !obs?.enabled || !obs?.connected}
+              onClick={() => void onProvisionSources()}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/15 px-3.5 text-xs font-bold text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25 disabled:opacity-45"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              <span>{t("obs.provisionBtn")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void onDownloadTemplate()}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-bold text-white transition hover:bg-[var(--surface-3)]"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{t("obs.templateBtn")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={obsBusy}
+              onClick={() => void onEnableWebSocket()}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-bold text-white transition hover:bg-[var(--surface-3)] disabled:opacity-45"
+            >
+              <Wrench className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{t("obs.enableWsBtn")}</span>
+            </button>
+          </div>
+        </section>
       </form>
     </main>
   );

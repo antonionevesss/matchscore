@@ -31,6 +31,7 @@ import type {
   PageId,
   SnapshotPayload,
   TailscaleStatus,
+  UpdateCheckPayload,
 } from "../lib/types";
 
 function normalizePage(value: string): PageId {
@@ -74,6 +75,9 @@ export function useMatchController() {
   const [obsSettingsBusy, setObsSettingsBusy] = useState(false);
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
+  const [connectedClients, setConnectedClients] = useState<number>(1);
+  const [batteryLow, setBatteryLow] = useState<number | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckPayload | null>(null);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
 
   // Mutable refs for high-frequency clock sync, SSE, and command queue
@@ -268,6 +272,23 @@ export function useMatchController() {
         requestFinishedAt,
       );
       const nextState = payload.state ?? null;
+      const prevState = snapshotRef.current?.state ?? null;
+      const isDuplicateSnapshot =
+        !force &&
+        !snapshotFromCacheRef.current &&
+        prevState !== null &&
+        nextState !== null &&
+        nextState.version === prevState.version &&
+        nextState.clockRunning === prevState.clockRunning &&
+        nextState.clockBaseSeconds === prevState.clockBaseSeconds &&
+        nextState.clockStartedAt === prevState.clockStartedAt;
+
+      if (isDuplicateSnapshot) {
+        lastStateAtRef.current = Date.now();
+        lastSnapshotClientMsRef.current = clockPerfNow();
+        return true;
+      }
+
       const nextSnapshot: SnapshotPayload = {
         state: nextState,
         clockSeconds: Number.isFinite(Number(payload.clockSeconds))
@@ -436,6 +457,18 @@ export function useMatchController() {
         // ignore
       }
     });
+
+    source.addEventListener("clients", (event) => {
+      lastSseAtRef.current = Date.now();
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as { count?: number };
+        if (typeof payload.count === "number" && payload.count >= 0) {
+          setConnectedClients(payload.count);
+        }
+      } catch {
+        // ignore
+      }
+    });
   }, [acceptSnapshot, markServerOnline, refreshState]);
 
   const drainCommands = useCallback(async () => {
@@ -587,9 +620,33 @@ export function useMatchController() {
       .catch(() => {});
     if (pageRef.current === "status") {
       void refreshLogs();
+      void apiJson<UpdateCheckPayload>("/api/updates/check", {}, apiCallbacks())
+        .then((u) => setUpdateInfo(u))
+        .catch(() => {});
     }
     if (pageRef.current === "settings") void loadObsSettings();
   }, [apiCallbacks, connectStream, loadObsSettings, refreshHealth, refreshLogs, refreshState, requestWakeLock]);
+
+  const tryLocalAutoLogin = useCallback(async () => {
+    if (tokenRef.current) return false;
+    try {
+      const res = await fetch("/api/auth/local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) return false;
+      const body = (await res.json().catch(() => ({}))) as { token?: string };
+      if (!body.token || tokenRef.current) return false;
+      tokenRef.current = body.token;
+      safeStorageSet(TOKEN_STORAGE_KEY, body.token);
+      setToken(body.token);
+      await startAuthenticatedSession();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [startAuthenticatedSession]);
 
   const login = useCallback(
     async (pin: string) => {
@@ -651,6 +708,9 @@ export function useMatchController() {
       if (next === "status") {
         void refreshLogs();
         void refreshTailscale();
+        void apiJson<UpdateCheckPayload>("/api/updates/check", {}, apiCallbacks())
+          .then((u) => setUpdateInfo(u))
+          .catch(() => {});
       }
       if (next === "settings") void loadObsSettings();
     },
@@ -663,7 +723,9 @@ export function useMatchController() {
     if (token) {
       void startAuthenticatedSession();
     } else {
-      void refreshHealth();
+      void tryLocalAutoLogin().then((ok) => {
+        if (!ok) void refreshHealth();
+      });
     }
 
     let healthInterval: ReturnType<typeof setInterval> | null = null;
@@ -746,6 +808,34 @@ export function useMatchController() {
       }
     };
 
+    let batteryCleanup: (() => void) | null = null;
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<{
+        level: number;
+        charging: boolean;
+        addEventListener: (type: string, fn: () => void) => void;
+        removeEventListener: (type: string, fn: () => void) => void;
+      }>;
+    };
+    if (typeof nav.getBattery === "function") {
+      void nav
+        .getBattery()
+        .then((bat) => {
+          const update = () => {
+            const pct = Math.round(bat.level * 100);
+            setBatteryLow(!bat.charging && pct <= 20 ? pct : null);
+          };
+          update();
+          bat.addEventListener("levelchange", update);
+          bat.addEventListener("chargingchange", update);
+          batteryCleanup = () => {
+            bat.removeEventListener("levelchange", update);
+            bat.removeEventListener("chargingchange", update);
+          };
+        })
+        .catch(() => {});
+    }
+
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -754,6 +844,7 @@ export function useMatchController() {
 
     return () => {
       stopHealthTimer();
+      batteryCleanup?.();
       clearInterval(watchdog);
       clearInterval(pingTimer);
       window.removeEventListener("hashchange", onHashChange);
@@ -1015,6 +1106,87 @@ export function useMatchController() {
     }
   }, [apiCallbacks, obsTesting, refreshHealth, setNotice, t, updateObsState]);
 
+  const provisionObsSources = useCallback(async () => {
+    if (obsBusy || !obs?.enabled || !obs?.connected) return;
+    setObsBusy(true);
+    try {
+      const payload = await apiJson<{
+        sceneName?: string;
+        created?: number;
+        updated?: number;
+        obs?: ObsRuntimeState;
+      }>("/api/obs/provision", { method: "POST" }, apiCallbacks());
+      if (payload.obs) updateObsState(payload.obs);
+      setNotice(
+        "success",
+        t("obs.provisionSuccess", {
+          scene: payload.sceneName ?? "OBS",
+          created: payload.created ?? 0,
+          updated: payload.updated ?? 0,
+        }),
+      );
+    } catch (error) {
+      const err = error as ErrorWithCode;
+      if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+    } finally {
+      setObsBusy(false);
+    }
+  }, [apiCallbacks, obs?.connected, obs?.enabled, obsBusy, setNotice, t, updateObsState]);
+
+  const downloadObsSceneTemplate = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const res = await rawApiFetch("/api/obs/scene-template", {}, apiCallbacks());
+      if (!res.ok) throw new Error(t("api.generic"));
+      const blob = await res.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "matchday-obs-scenes.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+      setNotice("success", t("obs.templateDownloaded"));
+    } catch (error) {
+      const err = error as ErrorWithCode;
+      if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+    }
+  }, [apiCallbacks, setNotice, t]);
+
+  const enableObsWebSocket = useCallback(async () => {
+    if (obsBusy) return;
+    setObsBusy(true);
+    try {
+      await apiJson("/api/obs/enable-websocket", { method: "POST" }, apiCallbacks());
+      setNotice("success", t("obs.wsEnabledDisk"));
+    } catch (error) {
+      const err = error as ErrorWithCode;
+      if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+    } finally {
+      setObsBusy(false);
+    }
+  }, [apiCallbacks, obsBusy, setNotice, t]);
+
+  const exportDiagnostics = useCallback(async () => {
+    if (!tokenRef.current) return;
+    try {
+      const res = await rawApiFetch("/api/diagnostics/export", {}, apiCallbacks());
+      if (!res.ok) throw new Error(t("api.generic"));
+      const blob = await res.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "matchday-diagnostics.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+      setNotice("success", t("diagnostics.exported"));
+    } catch (error) {
+      const err = error as ErrorWithCode;
+      if (err.code !== "SESSION_EXPIRED") setNotice("error", err.message);
+    }
+  }, [apiCallbacks, setNotice, t]);
+
   const addPlay = useCallback(
     async (type: MatchPlayType, side: MatchPlaySide, note: string) => {
       if (!tokenRef.current) return;
@@ -1149,6 +1321,9 @@ export function useMatchController() {
     obsSettingsBusy,
     tailscale,
     tailscaleBusy,
+    connectedClients,
+    batteryLow,
+    updateInfo,
     notices,
     clockSync: clockSyncRef.current,
     clockStartedAtMs: clockStartedAtMsRef.current,
@@ -1172,6 +1347,10 @@ export function useMatchController() {
     exportLogs,
     saveObsSettings,
     testObsConnection,
+    provisionObsSources,
+    downloadObsSceneTemplate,
+    enableObsWebSocket,
+    exportDiagnostics,
     addPlay,
     updatePlayNote,
     deletePlay,

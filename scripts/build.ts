@@ -83,6 +83,7 @@ const result = Bun.spawnSync(
     "--windows-description=Scoreboard control and OBS scenes",
     `--windows-version=${windowsVersion}`,
     "--windows-copyright=Matchday Control contributors",
+    `--windows-icon=${join(root, "assets", "matchday.ico")}`,
   ],
   { cwd: root, stdout: "inherit", stderr: "inherit" },
 );

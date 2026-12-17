@@ -339,6 +339,72 @@ export class ObsWebSocketClient {
     }
   }
 
+  async provisionScoreboardSources(
+    files: Array<{ inputName: string; filePath: string }>,
+  ): Promise<{ sceneName: string; created: number; updated: number; sources: string[] }> {
+    if (!this.config.enabled) throw new Error("OBS integration is disabled in the configuration.");
+    await this.connect();
+
+    const sceneResp = (await this.request("GetCurrentProgramScene", {})) as {
+      currentProgramSceneName?: string;
+      sceneName?: string;
+    };
+    const sceneName =
+      sceneResp.currentProgramSceneName ||
+      sceneResp.sceneName ||
+      this.config.scenes.matchscore ||
+      "Match score";
+
+    const inputsResp = (await this.request("GetInputList", {})) as {
+      inputs?: Array<{ inputName?: string }>;
+    };
+    const existingNames = new Set(
+      (inputsResp.inputs ?? []).map((item) => item.inputName).filter((n): n is string => Boolean(n)),
+    );
+
+    let textKind = "text_gdiplus_v3";
+    try {
+      const kindResp = (await this.request("GetInputKindList", {})) as { inputKinds?: string[] };
+      const kinds = new Set(kindResp.inputKinds ?? []);
+      if (!kinds.has("text_gdiplus_v3") && kinds.has("text_gdiplus_v2")) {
+        textKind = "text_gdiplus_v2";
+      }
+    } catch {
+      // Fallback to text_gdiplus_v3 if GetInputKindList is unsupported
+    }
+
+    let created = 0;
+    let updated = 0;
+    for (const item of files) {
+      const inputSettings = { read_from_file: true, file: item.filePath };
+      if (existingNames.has(item.inputName)) {
+        await this.request("SetInputSettings", {
+          inputName: item.inputName,
+          inputSettings,
+          overlay: true,
+        });
+        updated += 1;
+      } else {
+        await this.request("CreateInput", {
+          sceneName,
+          inputName: item.inputName,
+          inputKind: textKind,
+          inputSettings,
+          sceneItemEnabled: true,
+        });
+        created += 1;
+      }
+    }
+
+    this.log("obs", "info", `OBS scoreboard sources provisioned in "${sceneName}" (${created} created, ${updated} updated).`);
+    return {
+      sceneName,
+      created,
+      updated,
+      sources: files.map((f) => f.inputName),
+    };
+  }
+
   async openPreviewProjector(): Promise<PreviewProjectorResult> {
     if (!this.config.enabled) throw new Error("OBS integration is disabled in the configuration.");
     const projector = this.config.previewProjector ?? DEFAULT_OBS_CONFIG.previewProjector!;

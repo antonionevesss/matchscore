@@ -9,7 +9,8 @@ import { MatchdayServer, APP_VERSION } from "./api";
 import { keepSystemAwake, type PowerRequest } from "./power";
 import { configureDiagnostics, diagnosticError } from "./diagnostics";
 import { isProcessAlive } from "./process";
-import { getTailscaleStatus } from "./tailscale";
+import { getTailscaleStatus, setTailscaleFunnel } from "./tailscale";
+import { startWindowsTray, type TrayHandle } from "./windows-tray";
 
 const WATCHDOG_INTERVAL_MS = 5_000;
 const WATCHDOG_MAX_LAG_MS = 2_000;
@@ -372,18 +373,39 @@ function main(): void {
     console.error(`[server] Starting in degraded mode: ${writer.lastError ?? "OBS output unavailable"}.`);
   }
   console.log(`[server] Matchday Control v${APP_VERSION} a correr em ${server.url.host} · Scoreboard: ${config.outputDir}`);
-  logLanAddresses(server.port ?? config.port);
-  void getTailscaleStatus(server.port ?? config.port)
+  const listenPort = server.port ?? config.port;
+  logLanAddresses(listenPort);
+  const tailscaleStartup = config.tailscale?.autoFunnel
+    ? setTailscaleFunnel(listenPort, true)
+    : getTailscaleStatus(listenPort);
+  void tailscaleStartup
     .then((ts) => {
       if (ts.funnelActive && ts.funnelUrl) {
         console.log(`[server]   Funnel: ${ts.funnelUrl}`);
+      } else if (config.tailscale?.autoFunnel && ts.error) {
+        console.warn(`[server]   Auto-Funnel failed: ${ts.error}`);
       }
     })
     .catch(() => {
       // Tailscale status check is best-effort and must never block startup.
     });
   if (config.openBrowserOnStart) {
-    openBrowser(`http://localhost:${server.port ?? config.port}`);
+    openBrowser(`http://localhost:${listenPort}`);
+  }
+
+  let tray: TrayHandle | null = null;
+  if (
+    process.platform === "win32" &&
+    process.stdout.isTTY === true &&
+    !hasArg("--console") &&
+    !hasArg("--no-tray") &&
+    !process.env.MATCHDAY_NO_TRAY
+  ) {
+    tray = startWindowsTray({
+      tooltip: `Matchday Control (:${listenPort})`,
+      onOpenPanel: () => openBrowser(`http://localhost:${listenPort}`),
+      onQuit: () => shutdown(0),
+    });
   }
 
   // Relógio: corre a 25ms apenas quando o relógio está ativo; em pausa/inativo
@@ -439,6 +461,11 @@ function main(): void {
         console.error(`[server] Error while stopping server: ${diagnosticError(error)}`);
       })
       .finally(() => {
+        try {
+          tray?.close();
+        } catch {
+          // ignore
+        }
         try {
           powerRequest?.release();
         } catch (error) {

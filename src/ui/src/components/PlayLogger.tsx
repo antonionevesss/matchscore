@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { memo, useState, type FormEvent } from "react";
 import { formatClock } from "../lib/clock";
 import type { MatchdayPeriod, MatchPlay, MatchPlaySide, MatchPlayType } from "../lib/types";
 
@@ -17,6 +17,9 @@ interface PlayLoggerProps {
   plays: MatchPlay[];
   homeTeam: string;
   awayTeam: string;
+  homeScore: number;
+  awayScore: number;
+  period: MatchdayPeriod;
   busy: boolean;
   t: (key: string, values?: Record<string, string | number>) => string;
   periodLabel: (period: MatchdayPeriod | string) => string;
@@ -28,8 +31,13 @@ interface PlayLoggerProps {
   onCopied: () => void;
 }
 
-export function PlayLogger({
+export const PlayLogger = memo(function PlayLogger({
   plays,
+  homeTeam,
+  awayTeam,
+  homeScore,
+  awayScore,
+  period,
   busy,
   t,
   periodLabel,
@@ -73,6 +81,22 @@ export function PlayLogger({
       onCopied();
     } catch {
       // fallback not required in modern browsers
+    }
+  }
+
+  async function handleCopySummary() {
+    const chronological = [...plays].reverse();
+    const header = `${homeTeam} ${homeScore} - ${awayScore} ${awayTeam} (${periodLabel(period)})`;
+    const lines = chronological.map(
+      (p) =>
+        `• ${formatClock(p.clockSeconds)} — ${t(`plays.type.${p.type}`)}${p.note ? ` (${p.note})` : ""} [${periodLabel(p.period)}]`,
+    );
+    const body = lines.length > 0 ? `${header}\n\n${t("plays.summaryHeader")}:\n${lines.join("\n")}` : header;
+    try {
+      await navigator.clipboard.writeText(body);
+      onCopied();
+    } catch {
+      // ignore
     }
   }
 
@@ -127,6 +151,13 @@ export function PlayLogger({
             {t("game.tab.plays")} ({plays.length})
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopySummary()}
+              className="min-h-8 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/15 px-2.5 text-[11px] font-bold text-[var(--accent-soft)] transition hover:bg-[var(--accent)]/25"
+            >
+              {t("plays.summary")}
+            </button>
             <button
               type="button"
               disabled={plays.length === 0}
@@ -251,4 +282,4 @@ export function PlayLogger({
       </section>
     </div>
   );
-}
+});

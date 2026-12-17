@@ -1,5 +1,6 @@
-import { Copy, Download, Filter, Globe, RefreshCw } from "lucide-react";
+import { CheckCircle2, Copy, Download, Filter, Globe, QrCode, RefreshCw, AlertTriangle } from "lucide-react";
 import { useState } from "react";
+import { pickBestMobileUrl } from "../components/MobileQrModal";
 import { ObsScenesGrid, ObsUtilityButtons } from "../components/ObsControls";
 import { formatDateTime } from "../lib/i18n";
 import type {
@@ -9,6 +10,7 @@ import type {
   LogEntry,
   ObsRuntimeState,
   TailscaleStatus,
+  UpdateCheckPayload,
 } from "../lib/types";
 
 interface StatusPageProps {
@@ -36,8 +38,11 @@ interface StatusPageProps {
   onPreviewObs: () => void;
   tailscale: TailscaleStatus | null;
   tailscaleBusy: boolean;
+  updateInfo: UpdateCheckPayload | null;
   onToggleFunnel: (enabled: boolean) => void;
   onCopiedFunnelUrl: () => void;
+  onOpenQrModal: () => void;
+  onExportDiagnostics: () => void;
 }
 
 export function StatusPage({
@@ -65,8 +70,11 @@ export function StatusPage({
   onPreviewObs,
   tailscale,
   tailscaleBusy,
+  updateInfo,
   onToggleFunnel,
   onCopiedFunnelUrl,
+  onOpenQrModal,
+  onExportDiagnostics,
 }: StatusPageProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -203,7 +211,15 @@ export function StatusPage({
 
   return (
     <main className="mx-auto grid max-w-[1440px] gap-4 px-4 py-4 pb-24 sm:px-6 md:pb-10 lg:px-8">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onExportDiagnostics}
+          className="inline-flex min-h-10 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-bold text-white transition hover:bg-[var(--surface-2)]"
+        >
+          <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span>{t("diagnostics.exportBtn")}</span>
+        </button>
         <button
           id="status-refresh"
           type="button"
@@ -215,6 +231,80 @@ export function StatusPage({
           <span>{infoBusy ? t("status.refreshing") : t("status.refreshAll")}</span>
         </button>
       </div>
+
+      {updateInfo?.updateAvailable && updateInfo.latestVersion ? (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-4 py-3 text-xs">
+          <div>
+            <strong className="text-[var(--accent-soft)]">
+              {t("updates.available", {
+                latest: updateInfo.latestVersion,
+                current: updateInfo.currentVersion,
+              })}
+            </strong>
+          </div>
+          <a
+            href={updateInfo.downloadUrl || updateInfo.releaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 font-bold text-[var(--accent-contrast)] transition hover:bg-[var(--accent-deep)]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t("updates.download")}</span>
+          </a>
+        </section>
+      ) : null}
+
+      <section
+        className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+        aria-label={t("preflight.title")}
+      >
+        {[
+          {
+            label: t("preflight.files"),
+            ok: health?.filesOk === true,
+            detail: health?.filesOk ? t("info.ready") : t("info.degraded"),
+          },
+          {
+            label: t("preflight.obs"),
+            ok: !obsData.enabled || Boolean(obsData.connected),
+            detail: !obsData.enabled
+              ? t("preflight.obsOptional")
+              : obsData.connected
+                ? t("info.ready")
+                : t("info.offline"),
+          },
+          {
+            label: t("preflight.mobile"),
+            ok: Boolean(pickBestMobileUrl(tailscale).url),
+            detail: tailscale?.funnelActive
+              ? "Funnel HTTPS"
+              : tailscale?.tailnetUrl
+                ? "Tailnet"
+                : tailscale?.lanUrls?.length
+                  ? "Wi-Fi LAN"
+                  : t("preflight.localOnly"),
+          },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 ${
+              item.ok
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-200"
+            }`}
+          >
+            {item.ok ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            )}
+            <div className="min-w-0">
+              <div className="truncate text-xs font-bold">{item.label}</div>
+              <div className="truncate text-[11px] opacity-85">{item.detail}</div>
+            </div>
+          </div>
+        ))}
+      </section>
 
       <section className="grid grid-cols-2 gap-2.5 md:grid-cols-4" aria-label={t("page.status.title")}>
         {metrics.map((m) => (
@@ -320,6 +410,16 @@ export function StatusPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+          {pickBestMobileUrl(tailscale).url ? (
+            <button
+              type="button"
+              onClick={onOpenQrModal}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-xs font-bold text-white transition hover:border-[var(--accent)]/60 hover:bg-[var(--surface-3)]"
+            >
+              <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{t("mobile.qrButton")}</span>
+            </button>
+          ) : null}
           {tailscale?.funnelActive ? (
             <button
               type="button"

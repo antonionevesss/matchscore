@@ -3,6 +3,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_TXT_FILES, type TxtFileNames } from "./writer";
 import { hashAccessPassword, isAccessPasswordHash, isValidAccessPin, randomAccessPin, randomTokenSecret } from "./auth";
 
+export interface TailscaleConfig {
+  autoFunnel: boolean;
+}
+
 export interface AppConfig {
   configPath: string;
   exeDir: string;
@@ -12,6 +16,7 @@ export interface AppConfig {
   port: number;
   bind: string;
   obs?: ObsConfig;
+  tailscale?: TailscaleConfig;
   /** Hash scrypt do PIN operacional. */
   accessPinHash: string;
   tokenSecret: string;
@@ -194,6 +199,13 @@ function normalize(raw: unknown, configPath: string): AppConfig {
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PORT,
     bind: String(r.bind ?? DEFAULT_BIND),
     obs: normalizeObsConfig(r.obs),
+    tailscale: {
+      autoFunnel: Boolean(
+        r.tailscale && typeof r.tailscale === "object" && !Array.isArray(r.tailscale)
+          ? (r.tailscale as Record<string, unknown>).autoFunnel === true
+          : false,
+      ),
+    },
     accessPinHash: String(r.accessPinHash ?? ""),
     tokenSecret: String(r.tokenSecret ?? ""),
     tokenTtlMs,
@@ -211,6 +223,7 @@ function defaultPayload(
     port: DEFAULT_PORT,
     bind: DEFAULT_BIND,
     obs: DEFAULT_OBS_CONFIG,
+    tailscale: { autoFunnel: false },
     accessPinHash,
     tokenSecret: randomTokenSecret(),
     tokenTtlMs: DEFAULT_TOKEN_TTL_MS,
@@ -259,6 +272,17 @@ export function saveObsConfig(config: AppConfig, obs: ObsConfig): void {
   }
   delete payload.telescore;
   payload.obs = obs;
+  writeConfigFile(config.configPath, payload);
+}
+
+export function saveTailscaleConfig(config: AppConfig, tailscale: TailscaleConfig): void {
+  let payload: Record<string, unknown>;
+  if (existsSync(config.configPath)) {
+    payload = readJsonFile(config.configPath) as Record<string, unknown>;
+  } else {
+    payload = configPayload(config);
+  }
+  payload.tailscale = { autoFunnel: Boolean(tailscale.autoFunnel) };
   writeConfigFile(config.configPath, payload);
 }
 

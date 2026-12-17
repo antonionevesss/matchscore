@@ -1,8 +1,11 @@
 import { WifiOff } from "lucide-react";
+import { useState } from "react";
 import { BottomNav } from "./components/BottomNav";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Header } from "./components/Header";
+import { MobileQrModal } from "./components/MobileQrModal";
 import { NoticeStack } from "./components/NoticeStack";
+import { ProactiveAlertsBar } from "./components/ProactiveAlertsBar";
 import { useMatchController } from "./hooks/useMatchController";
 import type { MatchdayAction } from "./lib/types";
 import { GamePage } from "./pages/GamePage";
@@ -12,6 +15,7 @@ import { StatusPage } from "./pages/StatusPage";
 
 export function App() {
   const c = useMatchController();
+  const [qrOpen, setQrOpen] = useState(false);
 
   return (
     <ErrorBoundary language={c.language}>
@@ -28,6 +32,7 @@ export function App() {
             page={c.page}
             language={c.language}
             connection={c.connection}
+            connectedClients={c.connectedClients}
             tailscale={c.tailscale}
             t={c.t}
             onSelectPage={c.setPage}
@@ -39,6 +44,7 @@ export function App() {
                 .then(() => c.setNotice("success", c.t("tailscale.copied")))
                 .catch(() => {});
             }}
+            onOpenQrModal={() => setQrOpen(true)}
           />
 
           {c.connection === "offline" || c.showPendingBanner ? (
@@ -58,6 +64,13 @@ export function App() {
               </span>
             </div>
           ) : null}
+
+          <ProactiveAlertsBar
+            obs={c.obs}
+            health={c.health}
+            batteryLow={c.batteryLow}
+            t={c.t}
+          />
 
           {c.page === "game" ? (
             <GamePage
@@ -112,8 +125,11 @@ export function App() {
               onPreviewObs={() => void c.previewObs()}
               tailscale={c.tailscale}
               tailscaleBusy={c.tailscaleBusy}
+              updateInfo={c.updateInfo}
               onToggleFunnel={(enabled) => void c.toggleTailscaleFunnel(enabled)}
               onCopiedFunnelUrl={() => c.setNotice("success", c.t("tailscale.copied"))}
+              onOpenQrModal={() => setQrOpen(true)}
+              onExportDiagnostics={() => void c.exportDiagnostics()}
             />
           ) : (
             <SettingsPage
@@ -122,14 +138,31 @@ export function App() {
               loading={c.obsSettingsLoading}
               saving={c.obsSettingsBusy}
               testing={c.obsTesting}
+              obsBusy={c.obsBusy}
               t={c.t}
               onSaveSettings={c.saveObsSettings}
               onTestConnection={c.testObsConnection}
+              onProvisionSources={c.provisionObsSources}
+              onDownloadTemplate={c.downloadObsSceneTemplate}
+              onEnableWebSocket={c.enableObsWebSocket}
               onValidationError={(msg) => c.setNotice("error", msg)}
             />
           )}
 
           <BottomNav page={c.page} t={c.t} onSelectPage={c.setPage} />
+
+          <MobileQrModal
+            open={qrOpen}
+            tailscale={c.tailscale}
+            t={c.t}
+            onClose={() => setQrOpen(false)}
+            onCopyUrl={(url) => {
+              void navigator.clipboard
+                .writeText(url)
+                .then(() => c.setNotice("success", c.t("tailscale.copied")))
+                .catch(() => {});
+            }}
+          />
         </>
       )}
 

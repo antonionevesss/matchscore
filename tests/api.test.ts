@@ -1227,10 +1227,94 @@ test("GET /api/tailscale e POST /api/tailscale/funnel exigem autenticação e ac
       body: JSON.stringify({ enabled: true }),
     });
     assert.equal(localPost.status, 200);
-    const postBody = (await localPost.json()) as { tailscale: TailscaleStatus };
+    const postBody = (await localPost.json()) as { tailscale: TailscaleStatus & { autoFunnel?: boolean } };
     assert.equal(postBody.tailscale.funnelActive, true);
     assert.equal(postBody.tailscale.funnelUrl, "https://matchday.tailnet.ts.net");
+    assert.equal(postBody.tailscale.autoFunnel, true);
+    const savedConfig = JSON.parse(readFileSync(join(remoteHarness.dir, "config.json"), "utf8")) as {
+      tailscale?: { autoFunnel?: boolean };
+    };
+    assert.equal(savedConfig.tailscale?.autoFunnel, true);
   } finally {
     await remoteHarness.stop();
+  }
+});
+
+test("POST /api/auth/local autentica localhost sem PIN e bloqueia pedidos remotos/proxy", async () => {
+  const localHarness = await startApp({ local: true });
+  try {
+    const localRes = await fetch(`${localHarness.baseUrl}/api/auth/local`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(localRes.status, 200);
+    const body = (await localRes.json()) as { token?: string; local?: boolean };
+    assert.ok(body.token);
+    assert.equal(body.local, true);
+
+    const stateRes = await fetch(`${localHarness.baseUrl}/api/state`, {
+      headers: { Authorization: `Bearer ${body.token}` },
+    });
+    assert.equal(stateRes.status, 200);
+  } finally {
+    await localHarness.stop();
+  }
+
+  const remoteHarness = await startApp({ local: false });
+  try {
+    const remoteRes = await fetch(`${remoteHarness.baseUrl}/api/auth/local`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(remoteRes.status, 403);
+  } finally {
+    await remoteHarness.stop();
+  }
+});
+
+test("GET /api/obs/scene-template devolve coleção de cenas OBS com as 5 fontes do marcador", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const token = await login(harness.baseUrl);
+    const res = await fetch(`${harness.baseUrl}/api/obs/scene-template`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(res.status, 200);
+    const template = (await res.json()) as {
+      name: string;
+      scene_order: Array<{ name: string }>;
+      sources: Array<{ name: string; id: string; settings?: { read_from_file?: boolean; file?: string } }>;
+    };
+    assert.equal(template.name, "Matchday Control");
+    assert.ok(template.scene_order.length >= 1);
+    const textSources = template.sources.filter((s) => s.id === "text_gdiplus_v3");
+    assert.equal(textSources.length, 5);
+    assert.ok(textSources.every((s) => s.settings?.read_from_file === true && Boolean(s.settings?.file)));
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("GET /api/diagnostics/export devolve diagnóstico com segredos removidos e health inclui connectedClients", async () => {
+  const harness = await startApp({ local: true });
+  try {
+    const token = await login(harness.baseUrl);
+    const diagRes = await fetch(`${harness.baseUrl}/api/diagnostics/export`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(diagRes.status, 200);
+    const bundle = (await diagRes.json()) as {
+      version: string;
+      health: { connectedClients?: number };
+      config: { accessPinHash: string; tokenSecret: string; obs?: { password?: string } } | null;
+    };
+    assert.ok(bundle.version);
+    assert.equal(typeof bundle.health.connectedClients, "number");
+    assert.equal(bundle.config?.accessPinHash, "[REDACTED]");
+    assert.equal(bundle.config?.tokenSecret, "[REDACTED]");
+  } finally {
+    await harness.stop();
   }
 });

@@ -22,6 +22,78 @@ import type {
   SnapshotPayload,
 } from "../lib/types";
 
+interface LiveClockDisplayProps {
+  snapshot: SnapshotPayload | null;
+  clockSync: ClockSyncState | null;
+  clockStartedAtMs: number;
+  lastSnapshotClientMs: number;
+  running: boolean;
+}
+
+function LiveClockDisplay({
+  snapshot,
+  clockSync,
+  clockStartedAtMs,
+  lastSnapshotClientMs,
+  running,
+}: LiveClockDisplayProps) {
+  const [displayClock, setDisplayClock] = useState(() =>
+    computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs),
+  );
+
+  useEffect(() => {
+    const updateNow = () => {
+      setDisplayClock(
+        computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs),
+      );
+    };
+    updateNow();
+
+    if (!running) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = () => {
+      if (document.hidden) return;
+      let delayMs = 250;
+      if (Number.isFinite(clockStartedAtMs)) {
+        const nowServer = clockSync
+          ? clockSync.serverNowMs + (performance.now() - clockSync.clientPerfMs)
+          : Date.now();
+        const elapsedMs = Math.max(0, nowServer - clockStartedAtMs);
+        delayMs = Math.max(20, 1000 - (elapsedMs % 1000) + 15);
+      }
+      timer = setTimeout(() => {
+        updateNow();
+        scheduleNext();
+      }, delayMs);
+    };
+
+    const onVisibility = () => {
+      if (timer) clearTimeout(timer);
+      if (!document.hidden) {
+        updateNow();
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs, running]);
+
+  return (
+    <div
+      id="clock-value"
+      className="tabular-nums text-[clamp(3rem,11vw,5.4rem)] leading-tight font-extrabold tracking-wide text-white"
+    >
+      {formatClock(displayClock)}
+    </div>
+  );
+}
+
 interface GamePageProps {
   snapshot: SnapshotPayload | null;
   clockSync: ClockSyncState | null;
@@ -83,10 +155,6 @@ export function GamePage({
   const [overtimeManual, setOvertimeManual] = useState(false);
   const [lowerTab, setLowerTab] = useState<"clock" | "plays">("clock");
 
-  const [displayClock, setDisplayClock] = useState(() =>
-    computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs),
-  );
-
   // Dialog refs and local modal state
   const clockDialogRef = useRef<HTMLDialogElement | null>(null);
   const periodDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -94,51 +162,6 @@ export function GamePage({
   const [clockMinutes, setClockMinutes] = useState("0");
   const [clockSecondsInput, setClockSecondsInput] = useState("00");
   const [pendingPeriod, setPendingPeriod] = useState<MatchdayPeriod | null>(null);
-
-  // Second-aligned clock display tick when running and tab is visible
-  useEffect(() => {
-    const updateNow = () => {
-      setDisplayClock(
-        computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs),
-      );
-    };
-    updateNow();
-
-    if (!state?.clockRunning) return;
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleNext = () => {
-      if (document.hidden) return;
-      const started = clockStartedAtMs;
-      let delayMs = 250;
-      if (Number.isFinite(started)) {
-        const nowServer = clockSync
-          ? clockSync.serverNowMs + (performance.now() - clockSync.clientPerfMs)
-          : Date.now();
-        const elapsedMs = Math.max(0, nowServer - started);
-        delayMs = Math.max(20, 1000 - (elapsedMs % 1000) + 15);
-      }
-      timer = setTimeout(() => {
-        updateNow();
-        scheduleNext();
-      }, delayMs);
-    };
-
-    const onVisibility = () => {
-      if (timer) clearTimeout(timer);
-      if (!document.hidden) {
-        updateNow();
-        scheduleNext();
-      }
-    };
-
-    scheduleNext();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs, state?.clockRunning]);
 
   // Clear local team draft when server state updates teams
   useEffect(() => {
@@ -228,7 +251,7 @@ export function GamePage({
 
   const periodMax = getClockMaxSeconds(snapshot);
   const running = state.clockRunning;
-  const atLimit = displayClock >= periodMax;
+  const atLimit = computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs) >= periodMax;
   const toggleDisabled = busy || (!running && (!CLOCK_PLAYING_PERIODS.has(state.period) || atLimit));
   const overtimeActive = EXTRA_PERIODS.includes(state.period);
   const overtimeVisible = overtimeManual || overtimeActive;
@@ -246,8 +269,9 @@ export function GamePage({
   }
 
   function openClockModal() {
-    setClockMinutes(String(Math.floor(displayClock / 60)));
-    setClockSecondsInput(String(displayClock % 60).padStart(2, "0"));
+    const currentClock = computeClockSeconds(snapshot, clockSync, clockStartedAtMs, lastSnapshotClientMs);
+    setClockMinutes(String(Math.floor(currentClock / 60)));
+    setClockSecondsInput(String(currentClock % 60).padStart(2, "0"));
     clockDialogRef.current?.showModal();
   }
 
@@ -382,12 +406,13 @@ export function GamePage({
             </div>
           ) : null}
 
-          <div
-            id="clock-value"
-            className="tabular-nums text-[clamp(3rem,11vw,5.4rem)] leading-tight font-extrabold tracking-wide text-white"
-          >
-            {formatClock(displayClock)}
-          </div>
+          <LiveClockDisplay
+            snapshot={snapshot}
+            clockSync={clockSync}
+            clockStartedAtMs={clockStartedAtMs}
+            lastSnapshotClientMs={lastSnapshotClientMs}
+            running={running}
+          />
           <small className="text-[11px] tracking-wider text-[var(--dim)]">
             {t("clock.max", { time: formatClock(periodMax), period: periodLabel(state.period) })}
           </small>
@@ -493,6 +518,9 @@ export function GamePage({
           plays={plays}
           homeTeam={state.homeTeam}
           awayTeam={state.awayTeam}
+          homeScore={state.homeScore}
+          awayScore={state.awayScore}
+          period={state.period}
           busy={playsBusy}
           t={t}
           periodLabel={periodLabel}

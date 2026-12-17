@@ -74,6 +74,7 @@ export interface HealthPayload {
   lastWriteAt?: string | null;
   stateVersion?: number | null;
   obs?: ObsRuntimeState;
+  connectedClients?: number;
 }
 
 export interface LogEntry {
@@ -102,7 +103,17 @@ export interface TailscaleStatus {
   tailnetUrl: string | null;
   funnelActive: boolean;
   funnelUrl: string | null;
+  lanUrls?: string[];
+  autoFunnel?: boolean;
   error: string | null;
+}
+
+export interface UpdateCheckPayload {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  downloadUrl: string | null;
 }
 
 export interface ErrorWithCode extends Error {

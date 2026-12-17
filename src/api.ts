@@ -1,16 +1,18 @@
 import type { Server } from "bun";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { join, win32 } from "node:path";
+import { networkInterfaces } from "node:os";
+import { dirname, join, win32 } from "node:path";
 import { createInitialState, currentClockSeconds, MATCHDAY_PERIOD_MAX_SECONDS, normalizeTeamName, type MatchdayState } from "./domain/matchday";
 import { formatPlayClock, isMatchPlaySide, isMatchPlayType, normalizePlayNote, type MatchPlay } from "./domain/plays";
 import { applyCommand, isMatchdayCommandAction, type MatchdayCommandAction } from "./commands";
 import { verifyAccessPasswordAsync, verifyToken, signToken, type TokenVerification } from "./auth";
 import { MatchdayStore, ConflictError } from "./store";
 import { TxtWriter } from "./writer";
-import { DEFAULT_OBS_CONFIG, isValidObsSceneKey, normalizeObsConfig, saveObsConfig, type AppConfig, type ObsConfig } from "./config";
+import { DEFAULT_OBS_CONFIG, isValidObsSceneKey, normalizeObsConfig, saveObsConfig, saveTailscaleConfig, type AppConfig, type ObsConfig } from "./config";
 import { ObsWebSocketClient, type ObsSceneKey } from "./obs";
+import { buildObsSceneCollectionTemplate, buildObsScoreboardFiles, enableObsWebSocketConfig, inspectObsWebSocketConfig } from "./obs-setup";
 import { focusObsWindow, launchObs as launchObsProcess, type ObsLaunchResult } from "./obs-launcher";
 import { getTailscaleStatus, setTailscaleFunnel, type TailscaleStatus } from "./tailscale";
 import { isLogCategory, isLogLevel, PersistentLogStore, type AppLogEvent, type LogQuery } from "./log";
@@ -133,6 +135,7 @@ interface HealthReport {
   version: string;
   port: number;
   serverNowMs: number;
+  connectedClients?: number;
 }
 
 class HttpError extends Error {
@@ -507,6 +510,9 @@ export class MatchdayServer {
       if (path === "/api/auth" && request.method === "POST") {
         return await this.auth(request, server);
       }
+      if (path === "/api/auth/local" && request.method === "POST") {
+        return this.authLocal(request, server);
+      }
       if (path === "/api/state" && request.method === "GET") {
         this.requireAuth(request, url);
         const snapshot = this.snapshot();
@@ -582,6 +588,54 @@ export class MatchdayServer {
         const result = await this.runObsAction(() => this.obs.openPreviewProjector());
         return jsonResponse({ ...result, obs: this.obs.status() });
       }
+      if (path === "/api/obs/provision" && request.method === "POST") {
+        this.requireAuth(request, url);
+        const files = buildObsScoreboardFiles(this.config);
+        const result = await this.runObsAction(() => this.obs.provisionScoreboardSources(files));
+        this.addLog({
+          category: "obs",
+          level: "success",
+          message: `OBS scoreboard sources provisioned in "${result.sceneName}" (${result.created} created, ${result.updated} updated).`,
+        });
+        return jsonResponse({ ...result, obs: this.obs.status() });
+      }
+      if (path === "/api/obs/scene-template" && request.method === "GET") {
+        this.requireAuth(request, url);
+        const template = buildObsSceneCollectionTemplate(this.config);
+        return new Response(`${JSON.stringify(template, null, 2)}\n`, {
+          headers: {
+            ...SECURITY_RESPONSE_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="matchday-obs-scenes.json"',
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      if (path === "/api/obs/websocket-config" && request.method === "GET") {
+        this.requireAuth(request, url);
+        if (!this.localCheck(request, server)) {
+          throw new HttpError(403, "OBS local configuration check is only allowed on the host computer (127.0.0.1).");
+        }
+        return jsonResponse({ config: inspectObsWebSocketConfig() });
+      }
+      if (path === "/api/obs/enable-websocket" && request.method === "POST") {
+        this.requireAuth(request, url);
+        if (!this.localCheck(request, server)) {
+          throw new HttpError(403, "OBS WebSocket auto-configuration is only allowed on the host computer (127.0.0.1).");
+        }
+        const status = this.obs.status();
+        if (status.processState === "visible" || status.processState === "hidden") {
+          throw new HttpError(409, "Close OBS Studio first before updating its WebSocket config on disk, then relaunch OBS.");
+        }
+        const obsCfg = this.obsConfig();
+        const result = enableObsWebSocketConfig(obsCfg.port, obsCfg.password);
+        this.addLog({
+          category: "obs",
+          level: "success",
+          message: `OBS WebSocket enabled on port ${obsCfg.port} in ${result.configPath}.`,
+        });
+        return jsonResponse({ config: result });
+      }
       if (path === "/api/logs" && request.method === "GET") {
         this.requireAuth(request, url);
         const requestedLimit = Number(url.searchParams.get("limit") ?? 100);
@@ -599,6 +653,22 @@ export class MatchdayServer {
             "Content-Disposition": `attachment; filename="matchday-events-${date}.log"`,
           },
         );
+      }
+      if (path === "/api/diagnostics/export" && request.method === "GET") {
+        this.requireAuth(request, url);
+        const bundle = await this.buildDiagnosticsBundle();
+        return new Response(`${JSON.stringify(bundle, null, 2)}\n`, {
+          headers: {
+            ...SECURITY_RESPONSE_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="matchday-diagnostics.json"',
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      if (path === "/api/updates/check" && request.method === "GET") {
+        this.requireAuth(request, url);
+        return jsonResponse(await this.checkForUpdates());
       }
       if (path === "/api/plays" && request.method === "GET") {
         this.requireAuth(request, url);
@@ -682,7 +752,13 @@ export class MatchdayServer {
       }
       if (path === "/api/tailscale" && request.method === "GET") {
         this.requireAuth(request, url);
-        return jsonResponse(await this.fetchTailscaleStatus(server.port ?? this.config.port));
+        const port = server.port ?? this.config.port;
+        const status = await this.getCachedTailscaleStatus(port);
+        return jsonResponse({
+          ...status,
+          lanUrls: getLanUrls(port),
+          autoFunnel: Boolean(this.config.tailscale?.autoFunnel),
+        });
       }
       if (path === "/api/tailscale/funnel" && request.method === "POST") {
         this.requireAuth(request, url);
@@ -693,7 +769,18 @@ export class MatchdayServer {
         if (typeof body.enabled !== "boolean") {
           throw new HttpError(400, "Invalid enabled flag.");
         }
-        const status = await this.configureTailscaleFunnel(server.port ?? this.config.port, body.enabled);
+        const port = server.port ?? this.config.port;
+        this.tailscaleCache = null;
+        const status = await this.configureTailscaleFunnel(port, body.enabled);
+        this.tailscaleCache = { port, checkedAt: Date.now(), status };
+        if (!status.error) {
+          this.config.tailscale = { autoFunnel: body.enabled };
+          try {
+            saveTailscaleConfig(this.config, { autoFunnel: body.enabled });
+          } catch {
+            // Non-fatal if config file is read-only
+          }
+        }
         this.addLog({
           category: "system",
           level: status.error ? "warning" : "info",
@@ -703,7 +790,13 @@ export class MatchdayServer {
               ? "Tailscale Funnel enabled."
               : "Tailscale Funnel disabled.",
         });
-        return jsonResponse({ tailscale: status });
+        return jsonResponse({
+          tailscale: {
+            ...status,
+            lanUrls: getLanUrls(port),
+            autoFunnel: Boolean(this.config.tailscale?.autoFunnel),
+          },
+        });
       }
       if (path === "/api/health" && request.method === "GET") {
         if (this.isAuthenticated(request)) {
@@ -802,6 +895,7 @@ export class MatchdayServer {
       version: APP_VERSION,
       port: this.port,
       serverNowMs,
+      connectedClients: this.subscribers.size,
     };
   }
 
@@ -940,6 +1034,155 @@ export class MatchdayServer {
     return jsonResponse({ token, expiresAt: now + this.config.tokenTtlMs });
   }
 
+  private authLocal(request: Request, server: BunServer): Response {
+    if (!this.localCheck(request, server)) {
+      throw new HttpError(403, "Local auto-login is only allowed on the host computer (127.0.0.1).");
+    }
+    const now = Date.now();
+    const token = signToken(this.config.tokenSecret, this.config.tokenTtlMs);
+    return jsonResponse({ token, expiresAt: now + this.config.tokenTtlMs, local: true });
+  }
+
+  private async buildDiagnosticsBundle(): Promise<Record<string, unknown>> {
+    const health = await this.health();
+    let sanitizedConfig: Record<string, unknown> | null = null;
+    try {
+      const raw: Record<string, unknown> = existsSync(this.config.configPath)
+        ? (JSON.parse(readFileSync(this.config.configPath, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>)
+        : {
+            outputDir: this.config.outputDir,
+            files: this.config.files,
+            openBrowserOnStart: this.config.openBrowserOnStart,
+            port: this.config.port,
+            bind: this.config.bind,
+            obs: this.config.obs,
+            tailscale: this.config.tailscale,
+          };
+      const obsCopy = raw.obs && typeof raw.obs === "object" && !Array.isArray(raw.obs)
+        ? { ...(raw.obs as Record<string, unknown>) }
+        : undefined;
+      if (obsCopy && "password" in obsCopy) {
+        obsCopy.password = obsCopy.password ? "[REDACTED]" : "";
+      }
+      sanitizedConfig = {
+        ...raw,
+        accessPinHash: "[REDACTED]",
+        tokenSecret: "[REDACTED]",
+        ...(obsCopy ? { obs: obsCopy } : {}),
+      };
+      delete sanitizedConfig.pinHash;
+    } catch {
+      sanitizedConfig = null;
+    }
+
+    let logTail: string[] = [];
+    const logPath = join(dirname(this.config.configPath), "matchday.log");
+    try {
+      if (existsSync(logPath)) {
+        const lines = readFileSync(logPath, "utf8").split(/\r?\n/).filter(Boolean);
+        logTail = lines.slice(-400);
+      }
+    } catch {
+      logTail = [];
+    }
+
+    return {
+      exportedAt: new Date().toISOString(),
+      version: APP_VERSION,
+      platform: process.platform,
+      arch: process.arch,
+      health,
+      config: sanitizedConfig,
+      recentEvents: this.logStore.list({ limit: 200 }).logs,
+      logTail,
+    };
+  }
+
+  private cachedUpdateResult: { checkedAt: number; payload: UpdateCheckPayload } | null = null;
+  private tailscaleCache: { port: number; checkedAt: number; status: TailscaleStatus } | null = null;
+  private tailscaleInFlight: Promise<TailscaleStatus> | null = null;
+
+  private async getCachedTailscaleStatus(port: number): Promise<TailscaleStatus> {
+    const now = Date.now();
+    if (
+      this.tailscaleCache &&
+      this.tailscaleCache.port === port &&
+      now - this.tailscaleCache.checkedAt < 8_000
+    ) {
+      return this.tailscaleCache.status;
+    }
+    if (this.tailscaleInFlight) {
+      return await this.tailscaleInFlight;
+    }
+    const pending = this.fetchTailscaleStatus(port)
+      .then((status) => {
+        this.tailscaleCache = { port, checkedAt: Date.now(), status };
+        return status;
+      })
+      .finally(() => {
+        this.tailscaleInFlight = null;
+      });
+    this.tailscaleInFlight = pending;
+    return await pending;
+  }
+
+  private async checkForUpdates(): Promise<UpdateCheckPayload> {
+    const now = Date.now();
+    if (this.cachedUpdateResult && now - this.cachedUpdateResult.checkedAt < 15 * 60_000) {
+      return this.cachedUpdateResult.payload;
+    }
+
+    const fallback: UpdateCheckPayload = {
+      currentVersion: APP_VERSION,
+      latestVersion: null,
+      updateAvailable: false,
+      releaseUrl: "https://github.com/antonionevesss/matchscore/releases",
+      downloadUrl: null,
+    };
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_000);
+      const res = await fetch("https://api.github.com/repos/antonionevesss/matchscore/releases/latest", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": `MatchdayControl/${APP_VERSION}`,
+        },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (!res.ok) {
+        this.cachedUpdateResult = { checkedAt: now, payload: fallback };
+        return fallback;
+      }
+
+      const data = (await res.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const tag = String(data.tag_name ?? "").replace(/^v/i, "").trim();
+      const installerAsset = (data.assets ?? []).find((a) =>
+        String(a.name ?? "").toLowerCase().endsWith("-setup.exe") ||
+        String(a.name ?? "").toLowerCase().endsWith(".exe"),
+      );
+      const zipAsset = (data.assets ?? []).find((a) =>
+        String(a.name ?? "").toLowerCase().endsWith(".zip"),
+      );
+      const payload: UpdateCheckPayload = {
+        currentVersion: APP_VERSION,
+        latestVersion: tag || null,
+        updateAvailable: Boolean(tag && isNewerSemver(tag, APP_VERSION)),
+        releaseUrl: data.html_url || fallback.releaseUrl,
+        downloadUrl: installerAsset?.browser_download_url || zipAsset?.browser_download_url || data.html_url || null,
+      };
+      this.cachedUpdateResult = { checkedAt: now, payload };
+      return payload;
+    } catch {
+      return fallback;
+    }
+  }
+
   private streamResponse(): Response {
     if (this.subscribers.size >= MAX_SSE_SUBSCRIBERS) {
       throw new HttpError(503, "Too many active event streams.");
@@ -952,12 +1195,16 @@ export class MatchdayServer {
           this.subscribers.add(controller);
           controller.enqueue(
             SSE_ENCODER.encode(
-              `retry: 1000\nevent: state\ndata: ${JSON.stringify(this.snapshot())}\n\nevent: plays\ndata: ${JSON.stringify({ plays: this.store.listPlays() })}\n\n`,
+              `retry: 1000\nevent: state\ndata: ${JSON.stringify(this.snapshot())}\n\nevent: plays\ndata: ${JSON.stringify({ plays: this.store.listPlays() })}\n\nevent: clients\ndata: ${JSON.stringify({ count: this.subscribers.size })}\n\n`,
             ),
           );
+          this.broadcastClients(controller);
         },
         cancel: () => {
-          if (streamController) this.subscribers.delete(streamController);
+          if (streamController) {
+            this.subscribers.delete(streamController);
+            this.broadcastClients();
+          }
           streamController = null;
         },
       }, { highWaterMark: SSE_HIGH_WATER_MARK }),
@@ -983,6 +1230,20 @@ export class MatchdayServer {
     if (this.subscribers.size === 0) return;
     const payload = SSE_ENCODER.encode(`event: plays\ndata: ${JSON.stringify({ plays })}\n\n`);
     this.sendToSubscribers(payload);
+  }
+
+  private broadcastClients(skipController?: ReadableStreamDefaultController<Uint8Array>): void {
+    if (this.subscribers.size === 0) return;
+    const payload = SSE_ENCODER.encode(`event: clients\ndata: ${JSON.stringify({ count: this.subscribers.size })}\n\n`);
+    for (const controller of this.subscribers) {
+      if (controller === skipController) continue;
+      try {
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) continue;
+        controller.enqueue(payload);
+      } catch {
+        this.subscribers.delete(controller);
+      }
+    }
   }
 
   private handleAddPlay(body: { type?: unknown; side?: unknown; note?: unknown }): {
@@ -1104,6 +1365,21 @@ export function isLocalRequest(request: Request, server: BunServer): boolean {
   }
   const ip = server.requestIP(request)?.address;
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+}
+
+function getLanUrls(port: number): string[] {
+  const urls: string[] = [];
+  for (const [name, addresses] of Object.entries(networkInterfaces())) {
+    if (name.toLowerCase().includes("tailscale")) continue;
+    for (const address of addresses ?? []) {
+      if (address.family !== "IPv4" || address.internal) continue;
+      const parts = address.address.split(".").map(Number);
+      const isTailscaleRange = parts.length === 4 && parts[0] === 100 && (parts[1] ?? 0) >= 64 && (parts[1] ?? 0) <= 127;
+      if (isTailscaleRange) continue;
+      urls.push(`http://${address.address}:${port}`);
+    }
+  }
+  return urls;
 }
 
 function requestKey(request: Request, server: BunServer): string {
@@ -1326,4 +1602,30 @@ function serviceWorkerResponse(script: string): Response {
       "Service-Worker-Allowed": "/",
     },
   });
+}
+
+interface UpdateCheckPayload {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  downloadUrl: string | null;
+}
+
+function isNewerSemver(candidate: string, current: string): boolean {
+  const parse = (v: string) =>
+    v
+      .replace(/^v/i, "")
+      .split("-")[0]!
+      .split(".")
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const a = parse(candidate);
+  const b = parse(current);
+  for (let i = 0; i < 3; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
 }

@@ -1,15 +1,18 @@
-import { Copy, Globe, Wifi, WifiOff } from "lucide-react";
+import { Copy, Globe, QrCode, Users, Wifi, WifiOff } from "lucide-react";
 import type { ConnectionState, Language, PageId, TailscaleStatus } from "../lib/types";
+import { pickBestMobileUrl } from "./MobileQrModal";
 
 interface HeaderProps {
   page: PageId;
   language: Language;
   connection: ConnectionState;
+  connectedClients: number;
   tailscale: TailscaleStatus | null;
-  t: (key: string) => string;
+  t: (key: string, values?: Record<string, string | number>) => string;
   onSelectPage: (page: PageId) => void;
   onChangeLanguage: (language: Language) => void;
   onCopyTailscaleLink: () => void;
+  onOpenQrModal: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: PageId; labelKey: string }> = [
@@ -22,16 +25,19 @@ export function Header({
   page,
   language,
   connection,
+  connectedClients,
   tailscale,
   t,
   onSelectPage,
   onChangeLanguage,
   onCopyTailscaleLink,
+  onOpenQrModal,
 }: HeaderProps) {
   const funnelHost =
     tailscale?.funnelActive && tailscale.funnelUrl
       ? (tailscale.dnsName || tailscale.funnelUrl).replace(/^https?:\/\//, "").replace(/\/+$/, "")
       : null;
+  const mobileTarget = pickBestMobileUrl(tailscale);
   return (
     <header className="frosted-bar sticky top-0 z-30 border-b">
       <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:px-8">
@@ -89,6 +95,16 @@ export function Header({
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
+          {connectedClients > 1 ? (
+            <span
+              title={t("header.clientsConnected", { count: connectedClients })}
+              className="hidden items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--dim)] sm:inline-flex"
+            >
+              <Users className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+              <span>{connectedClients}</span>
+            </span>
+          ) : null}
+
           {funnelHost && tailscale?.funnelUrl ? (
             <button
               type="button"
@@ -100,6 +116,18 @@ export function Header({
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
               <span className="truncate">{funnelHost}</span>
               <Copy className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
+            </button>
+          ) : null}
+
+          {mobileTarget.url ? (
+            <button
+              type="button"
+              onClick={onOpenQrModal}
+              title={t("mobile.qrTitle")}
+              aria-label={t("mobile.qrTitle")}
+              className="inline-flex items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--accent)] transition hover:border-[var(--accent)]/60 hover:bg-[var(--surface-2)]"
+            >
+              <QrCode className="h-4 w-4" aria-hidden="true" />
             </button>
           ) : null}
 
